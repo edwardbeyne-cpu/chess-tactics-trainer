@@ -6,6 +6,7 @@
  * games are checked again with a better method.
  */
 
+import { validateFen } from "chess.js";
 import type { GameResult } from "@/lib/game-analysis";
 import type { Moment } from "@/lib/moments";
 
@@ -93,7 +94,7 @@ const isMoves = (v: unknown): v is string[] => Array.isArray(v) && v.every((m) =
 
 /** Anything the screens could trip over is left out. The next check brings it back. */
 function isMoment(m: Moment): boolean {
-  return !!m && Number.isInteger(m.ply) && typeof m.fen === "string" && m.fen.split(" ").length === 6 && isMoves([m.played]) &&
+  return !!m && Number.isInteger(m.ply) && typeof m.fen === "string" && validateFen(m.fen).ok && isMoves([m.played]) &&
     ["material", "theirs", "yours", "slip"].includes(m.kind) && Number.isFinite(m.before) && Number.isFinite(m.after) &&
     isMoves(m.good) && m.good.length > 0 && isMoves(m.best) && m.best.length > 0 && isMoves(m.reply) &&
     (m.punish === undefined || (isMoves(m.punish) && m.punish.length > 0 && m.reply.length > 0));
@@ -101,6 +102,7 @@ function isMoment(m: Moment): boolean {
 
 function isGame(g: CheckedGame): boolean {
   return !!g && typeof g.id === "string" && Number.isFinite(g.playedAt) && typeof g.opponent === "string" &&
+    (g.opponentRating === null || Number.isFinite(g.opponentRating)) && ["w", "b"].includes(g.color) && ["won", "lost", "drawn"].includes(g.result) &&
     typeof g.timeClass === "string" && Array.isArray(g.moments) && g.moments.every(isMoment);
 }
 

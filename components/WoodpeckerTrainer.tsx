@@ -611,7 +611,7 @@ export default function WoodpeckerTrainer() {
           </h1>
           <p style={{ color: "#cbd5e1", margin: "0 0 1rem", lineHeight: 1.55 }}>
             {milestone === "set"
-              ? `${sum.mastered} of ${sum.total} mastered. Reviews keep coming back on schedule. Click any square to practise it.`
+              ? `${sum.mastered} of ${sum.total} mastered. Reviews keep coming back on schedule. Click any square to practice it.`
               : `Block ${opened} is open: ${plural(openSum.total - openSum.mastered, "puzzle")} to master. The last block comes back for review from tomorrow.`}
           </p>
           {milestone === "block" ? (

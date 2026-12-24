@@ -72,6 +72,7 @@ describe("the kind of mistake", () => {
     ["missed mate in one", "yours", "Checkmates"],
     ["missed mate, but not on the back rank", "yours", "Checkmates"],
     ["fork that wins a pawn", "yours", undefined],
+    ["knight takes, not queen takes", "yours", undefined],
     ["king walk", "slip", undefined],
   ])("%s", (name, kind, motif) => {
     const m = momentOf(name)!;
@@ -86,6 +87,17 @@ describe("the kind of mistake", () => {
       color: "b", ply: 13, prev, fen, played: "a7a6",
       lines: [{ cp: 0, pv: "d7c6 e1g1" }, { cp: -10, pv: "b7c6 e1g1" }, { cp: -400, pv: "d8c7 c6a4" }],
       replies: [{ cp: 420, pv: "c6a4 b7b5 a4b3" }, { cp: 350, pv: "c6b7 c8b7" }],
+    })!;
+    expect(m.kind).toBe("material");
+  });
+
+  it("calls it lost material when the wrong piece took and was lost", () => {
+    // The pawn wins the knight on d4 for nothing much. The queen that takes it is gone.
+    const m = momentOf("hung bishop", {
+      color: "b", ply: 61, prev: { fen: "3qk3/8/8/4p3/8/1N2B3/8/4K3 w - - 4 31", uci: "b3d4" },
+      fen: "3qk3/8/8/4p3/3N4/4B3/8/4K3 b - - 5 31", played: "d8d4",
+      lines: [{ cp: 100, pv: "e5d4 e3d4 d8d4" }, { cp: -350, pv: "d8a5 e1e2" }, { cp: -400, pv: "e5e4 e1e2" }],
+      replies: [{ cp: 700, pv: "e3d4 e5d4 e1d2" }, { cp: 0, pv: "e1d1 d4e3" }],
     })!;
     expect(m.kind).toBe("material");
   });

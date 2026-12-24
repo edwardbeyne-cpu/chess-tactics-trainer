@@ -300,8 +300,9 @@ export function explain(fen: string, played: string, lines: Score[], reply: Scor
   };
   const yours = (): Explanation | null => {
     if (mateSoon(best)) return { kind: "yours", motif: tacticIn(fen, best.pv, best.mate) ?? "Checkmates" };
-    // With several moves as good as this one there was no chance to miss, and taking with the wrong piece is no missed capture.
-    const sameCapture = grabbed && played.slice(2, 4) === best.pv[0].slice(2, 4);
+    // With several moves as good as this one there was no chance to miss. Taking on the same square with the wrong
+    // piece is no missed chance either, unless nothing was lost and the right piece would have won clearly more.
+    const sameCapture = grabbed && played.slice(2, 4) === best.pv[0].slice(2, 4) && (lost >= 1 || right - wrong < 2);
     if (missed < 1 || sameCapture || winChance(best) - winChance(lines.at(-1)!) < STANDS_OUT) return null;
     const plain = plainCapture(fen, best.pv[0]) >= Math.max(1, missed - 1);
     const motif = plain ? "Winning Captures" : tacticIn(fen, best.pv, best.mate);

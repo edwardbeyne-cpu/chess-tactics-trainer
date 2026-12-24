@@ -75,6 +75,7 @@ Extra tools (Threat Detection, Custom Puzzles, Tools, Dashboard) are off the men
 - Solved without help it returns after 1, 3, 7 and 21 days and is then mastered. A miss, a hint or the study panel starts that over. No time limit. Attempts never change the sets or the puzzle level.
 - Every move within 5 points of the best is right. A move that is not on the stored list is checked by the engine before it is called wrong.
 - A moment is known by its game and ply. Bump `MOMENTS_VERSION` when the method changes: the newest 50 games are checked again and the attempts stay.
+- A session has the address `/app/my-games?practice=1`, so Back returns to the overview. It holds nothing else: after a reload the overview is back.
 - `tests/fixtures/moments.json` has real positions with the engine's answers. Tune the kinds against it.
 
 ## Gotchas
@@ -89,6 +90,7 @@ Extra tools (Threat Detection, Custom Puzzles, Tools, Dashboard) are off the men
 9. **A new field on a puzzle, set or setting must be added to `lib/sync/schema.ts`**, or it stays on one device. The type check catches puzzles and sets.
 10. **`ctt_sync_*` keys hold the private link.** They never go into a backup, a copy or a log.
 11. localStorage is unavailable during server rendering: read it in an effect or behind a `typeof window` check.
+12. **Stockfish out of time** ends with a line marked `lowerbound` or `upperbound` that holds only a move or two. `EngineLines` in `lib/stockfish-client.ts` fills it up from the last finished one.
 
 ## AWS (the site is moving there)
 - Own AWS account for this app only, CLI profile `chess-trainer`. Always pass that profile. Never use another AWS account or its keys for this app.

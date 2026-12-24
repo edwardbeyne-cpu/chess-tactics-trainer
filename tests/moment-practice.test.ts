@@ -196,7 +196,10 @@ describe("what is saved", () => {
       expect(loadAttempts()).toEqual([]);
     }
     const ok = game(1, [moment(20)]);
-    const bad = [null, 5, {}, { ...ok, id: 3 }, { ...ok, moments: [{ ...moment(20), good: [] }] }, { ...ok, moments: [{ ...moment(20), kind: "odd" }] }, { ...ok, moments: [{ ...moment(20), best: ["Nf3"] }] }];
+    const badFen = (fen: string) => ({ ...ok, moments: [{ ...moment(20), fen }] });
+    const bad = [null, 5, {}, { ...ok, id: 3 }, { ...ok, result: "odd" }, { ...ok, color: "x" }, { ...ok, opponentRating: {} },
+      badFen("nonsense w - - 0 1"), badFen("8/8/8/8/8/8/8/8 w - - 0 1"), badFen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"),
+      { ...ok, moments: [{ ...moment(20), good: [] }] }, { ...ok, moments: [{ ...moment(20), kind: "odd" }] }, { ...ok, moments: [{ ...moment(20), best: ["Nf3"] }] }];
     storage.setItem("ctt_moments", JSON.stringify({ version: 1, username: "tester", games: [...bad, ok] }));
     expect(loadGames(ME)).toEqual([ok]);
     storage.setItem("ctt_moment_log", JSON.stringify({ version: 1, log: [null, 1, ["x", "g:1", 1, 5], [5, "g:1", 1, 900], [6, "g:1", 7, 900]] }));
