@@ -22,7 +22,7 @@ interface ChessBoardProps {
   animateMove?: boolean;  // Whether to animate piece movement
   mode?: "training" | "identification";  // training: moves stay moved; identification: snaps back (CCT)
   customArrows?: { from: string; to: string; brush?: string }[];  // Programmatic arrows (e.g. threat visualization)
-  onArrowDrawn?: (from: string, to: string) => void;  // Called when user right-click drags an arrow
+  onSquareMarked?: (square: string) => void;  // Right-click on a square, or the end of a right-click drag
 }
 
 function getMovable(fen: string, draggable: boolean) {
@@ -87,7 +87,7 @@ export default function ChessBoard({
   animateMove = true,
   mode = "training",  // "training": moves stay moved; "identification": snaps back (CCT)
   customArrows,
-  onArrowDrawn,
+  onSquareMarked,
 }: ChessBoardProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const cgRef = useRef<Api | null>(null);
@@ -97,8 +97,8 @@ export default function ChessBoard({
   const highlights = useRef<SquareHighlight[]>([]);
   const onMoveRef = useRef(onMove);
   onMoveRef.current = onMove;
-  const onArrowDrawnRef = useRef(onArrowDrawn);
-  onArrowDrawnRef.current = onArrowDrawn;
+  const onSquareMarkedRef = useRef(onSquareMarked);
+  onSquareMarkedRef.current = onSquareMarked;
   const fenRef = useRef(fen);
   fenRef.current = fen;
   const draggableRef = useRef(draggable);
@@ -283,8 +283,8 @@ export default function ChessBoard({
         } else {
           arrows.current.push({ from: startSquare, to: endSquare, color });
         }
-        onArrowDrawnRef.current?.(startSquare, endSquare);
       }
+      onSquareMarkedRef.current?.(endSquare);
 
       applyAnnotations();
     };

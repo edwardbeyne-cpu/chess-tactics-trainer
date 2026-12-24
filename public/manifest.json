@@ -1,8 +1,8 @@
 {
   "name": "Chess Tactics Trainer",
   "short_name": "CTT",
-  "description": "Science-based chess tactics training with spaced repetition — 3M+ Lichess puzzles, 17 tactical patterns",
-  "start_url": "/app/dashboard",
+  "description": "Chess tactics training with spaced repetition, built from your own games",
+  "start_url": "/app/training",
   "display": "standalone",
   "background_color": "#0f0f1a",
   "theme_color": "#0f1a2e",

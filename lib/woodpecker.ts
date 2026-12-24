@@ -1,22 +1,28 @@
 /**
- * Woodpecker training sets.
+ * Woodpecker training sets with spaced repetition.
  *
- * Two kinds of fixed sets, cycled through repeatedly until every puzzle is
- * mastered (the Woodpecker Method):
+ *   speed        200 puzzles at or just above the player's level. Mastered = a
+ *                clean solve in under 10 seconds.
+ *   calculation  50 much harder puzzles, no time limit. Mastered = any clean
+ *                solve.
+ *   own          Imported puzzles from the player's own games.
  *
- *   speed        200 puzzles just above the current level. Mastered = a clean
- *                correct solve in under 10 seconds. Tracker distinguishes
- *                never-tried / missed / solved slow (>30s) / solved fast (<30s)
- *                / mastered (<10s).
- *   calculation  50 much harder, longer puzzles. Mastered = any clean correct
- *                solve, no time limit. Meant to be slow, deliberate work.
+ * How a set is worked through:
+ *   1. Blocks. A set is split into blocks of 50. Only unlocked blocks are
+ *      served; mastering all 50 unlocks the next.
+ *   2. Practice. Unmastered puzzles in unlocked blocks come round in a cycle
+ *      until each one is mastered.
+ *   3. Reviews. A mastered puzzle comes back after 1, 3, 7 and 21 days.
+ *      Passing moves it to the next interval; a miss, a hint or a slow solve
+ *      sends it back to practice. After the last review it is learned.
  *
- * Sets are sequential: finishing one archives it and the next one anchors to
- * a higher rating, so each 200 is harder than the last. Puzzles never repeat
- * across sets.
+ * Reviews are always served before new practice. Puzzles never repeat across
+ * sets, and each new set starts at a higher rating than the last.
  */
 
 import { Chess } from "chess.js";
+import { loadAnalysis } from "@/lib/analysis-runner";
+import { getUsername } from "@/lib/profile";
 import { getTacticsRatingData } from "@/lib/storage";
 
 export type SetKind = "speed" | "calculation" | "own";
@@ -48,6 +54,13 @@ export interface WoodpeckerPuzzle {
   solves: number;       // clean correct solves (no hint, not a retry)
   bestTimeMs: number | null;
   lastAttemptAt: number;
+  /** Was the very first attempt a clean solve? Drives the difficulty hint. */
+  firstTry?: boolean;
+  firstTryAt?: number;
+  /** Reviews passed so far: an index into REVIEW_DAYS. */
+  reviewStage?: number;
+  /** Local midnight of the day the next review is due. */
+  dueAt?: number | null;
   meta?: PuzzleMeta;
 }
 
@@ -64,11 +77,15 @@ export interface WoodpeckerSet {
   completedAt: number | null;
   /** Absent on sets stored before mastery rules were configurable. */
   masteryRule?: MasteryRule;
+  /** How many blocks of 50 are open. Absent on sets stored before blocks. */
+  unlockedBlocks?: number;
+  /** When the difficulty was last changed; earlier results no longer apply. */
+  tunedAt?: number;
   /** Display name for imported sets. */
   label?: string;
 }
 
-interface WoodpeckerStore {
+export interface WoodpeckerStore {
   version: 1;
   sets: WoodpeckerSet[];
   solvedByDay: Record<string, number>;
@@ -78,6 +95,12 @@ export const SPEED_SET_SIZE = 200;
 export const CALC_SET_SIZE = 50;
 export const MASTERY_MS = 10_000;
 export const FAST_MS = 30_000;
+export const BLOCK_SIZE = 50;
+/** Days until each review, counted from the previous success. */
+export const REVIEW_DAYS = [1, 3, 7, 21];
+/** Puzzles mastered before reviews existed are eased in at this rate. */
+const BACKLOG_PER_DAY = 20;
+const OWN_GAME_PUZZLES_PER_SET = 24;
 
 const STORE_KEY = "ctt_woodpecker";
 
@@ -100,28 +123,61 @@ export function loadStore(): WoodpeckerStore {
   }
 }
 
-/** Self-heal derived state: a set with every puzzle mastered is complete. */
+/** Fill in anything an older version of the app did not store. */
 function reconcile(store: WoodpeckerStore): WoodpeckerStore {
   let changed = false;
   for (const set of store.sets) {
-    if (!set.completedAt && set.puzzles.length > 0 && set.puzzles.every((p) => isMastered(p, setRule(set)))) {
+    const rule = setRule(set);
+    if (!set.completedAt && set.puzzles.length > 0 && set.puzzles.every((p) => isMastered(p, rule))) {
       set.completedAt = Date.now();
       changed = true;
     }
+    if (set.unlockedBlocks === undefined) {
+      set.unlockedBlocks = 1;
+      changed = true;
+    }
+    if (unlockFinishedBlocks(set)) changed = true;
+    if (scheduleBacklog(set)) changed = true;
   }
   if (changed) saveStore(store);
   return store;
 }
 
-export function saveStore(store: WoodpeckerStore): void {
-  if (typeof window === "undefined") return;
-  try {
-    localStorage.setItem(STORE_KEY, JSON.stringify(store));
-  } catch { /* quota */ }
+/** Mastered puzzles with no review date yet get one, spread over several days. */
+function scheduleBacklog(set: WoodpeckerSet): boolean {
+  const rule = setRule(set);
+  const waiting = set.puzzles
+    .filter((p) => isMastered(p, rule) && p.dueAt == null && (p.reviewStage ?? 0) < REVIEW_DAYS.length)
+    .sort((a, b) => a.lastAttemptAt - b.lastAttemptAt);
+  waiting.forEach((p, i) => {
+    p.reviewStage = p.reviewStage ?? 0;
+    p.dueAt = dayStart(Math.floor(i / BACKLOG_PER_DAY));
+  });
+  return waiting.length > 0;
 }
 
+/** Returns false when the browser refused to save (storage full or blocked). */
+export function saveStore(store: WoodpeckerStore): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify(store));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Local midnight, `offsetDays` from today. Date maths keeps DST changes right. */
+function dayStart(offsetDays = 0): number {
+  const d = new Date();
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + offsetDays).getTime();
+}
+
+/** Local calendar date, so an evening session does not count as tomorrow. */
 function todayKey(): string {
-  return new Date().toISOString().slice(0, 10);
+  const d = new Date();
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
 }
 
 export function solvedToday(store: WoodpeckerStore): number {
@@ -154,6 +210,12 @@ export function setMasteryRule(store: WoodpeckerStore, setId: string, rule: Mast
   if (!set) return;
   set.masteryRule = rule;
   if (set.completedAt && !set.puzzles.every((p) => isMastered(p, rule))) set.completedAt = null;
+  // No longer mastered under the stricter rule: practise it now, not on its review day.
+  for (const p of set.puzzles) {
+    if (!isMastered(p, rule)) { p.dueAt = null; p.reviewStage = 0; }
+  }
+  unlockFinishedBlocks(set);
+  scheduleBacklog(set);
   saveStore(store);
 }
 
@@ -166,10 +228,10 @@ export interface SetSummary {
   fresh: number;
 }
 
-export function summarize(set: WoodpeckerSet): SetSummary {
+export function summarize(set: WoodpeckerSet, puzzles = set.puzzles): SetSummary {
   const rule = setRule(set);
-  const s: SetSummary = { total: set.puzzles.length, mastered: 0, fast: 0, slow: 0, missed: 0, fresh: 0 };
-  for (const p of set.puzzles) {
+  const s: SetSummary = { total: puzzles.length, mastered: 0, fast: 0, slow: 0, missed: 0, fresh: 0 };
+  for (const p of puzzles) {
     const st = puzzleStatus(p, rule);
     if (st === "mastered") s.mastered++;
     else if (st === "fast") s.fast++;
@@ -180,21 +242,123 @@ export function summarize(set: WoodpeckerSet): SetSummary {
   return s;
 }
 
+// ── Blocks ──────────────────────────────────────────────────────────────────
+
+export function blockCount(set: WoodpeckerSet): number {
+  return Math.max(1, Math.ceil(set.puzzles.length / BLOCK_SIZE));
+}
+
+export function unlockedBlocks(set: WoodpeckerSet): number {
+  return Math.min(blockCount(set), Math.max(1, set.unlockedBlocks ?? 1));
+}
+
+export function blockOf(index: number): number {
+  return Math.floor(index / BLOCK_SIZE);
+}
+
+export function blockPuzzles(set: WoodpeckerSet, block: number): WoodpeckerPuzzle[] {
+  return set.puzzles.slice(block * BLOCK_SIZE, (block + 1) * BLOCK_SIZE);
+}
+
+/** Open the next block for as long as the newest open one is fully mastered. */
+function unlockFinishedBlocks(set: WoodpeckerSet): boolean {
+  const rule = setRule(set);
+  const before = unlockedBlocks(set);
+  let open = before;
+  while (open < blockCount(set) && blockPuzzles(set, open - 1).every((p) => isMastered(p, rule))) open++;
+  set.unlockedBlocks = open;
+  return open !== before;
+}
+
+// ── Reviews ─────────────────────────────────────────────────────────────────
+
+export function isDue(p: WoodpeckerPuzzle, now = Date.now()): boolean {
+  return p.dueAt != null && p.dueAt <= now;
+}
+
+/** Passed every review: this one is learned. */
+export function isLearned(p: WoodpeckerPuzzle): boolean {
+  return (p.reviewStage ?? 0) >= REVIEW_DAYS.length;
+}
+
+/** Slow, deliberate puzzles are not mixed into a speed session. */
+function sameSession(a: SetKind, b: SetKind): boolean {
+  return (a === "calculation") === (b === "calculation");
+}
+
+export interface PuzzleRef {
+  setId: string;
+  index: number;
+}
+
+function scramble(text: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+
+/**
+ * Reviews due now, oldest first. Within a day the order is scrambled (but
+ * stable), so a puzzle is recognised from the board and not from its place in
+ * a familiar sequence.
+ */
+export function dueReviews(store: WoodpeckerStore, kind: SetKind): PuzzleRef[] {
+  const now = Date.now();
+  const due: Array<PuzzleRef & { at: number; mix: number }> = [];
+  for (const set of store.sets) {
+    if (!sameSession(set.kind, kind)) continue;
+    set.puzzles.forEach((p, index) => {
+      if (isDue(p, now)) due.push({ setId: set.id, index, at: p.dueAt ?? 0, mix: scramble(`${p.id}${p.dueAt}`) });
+    });
+  }
+  return due.sort((a, b) => a.at - b.at || a.mix - b.mix).map(({ setId, index }) => ({ setId, index }));
+}
+
+/** Reviews falling on each of the next `days` days; overdue ones count today. */
+export function reviewForecast(store: WoodpeckerStore, days: number): number[] {
+  const out = new Array<number>(days).fill(0);
+  const starts = Array.from({ length: days + 1 }, (_, i) => dayStart(i));
+  for (const set of store.sets) {
+    for (const p of set.puzzles) {
+      if (p.dueAt == null) continue;
+      const day = starts.findIndex((_, i) => i < days && p.dueAt! < starts[i + 1]);
+      if (day >= 0) out[day]++;
+    }
+  }
+  return out;
+}
+
+export function learnedCount(store: WoodpeckerStore): number {
+  return store.sets.reduce((n, s) => n + s.puzzles.filter(isLearned).length, 0);
+}
+
 // ── Sequencing ──────────────────────────────────────────────────────────────
 
 /**
- * Next unmastered puzzle at or after the cursor, wrapping around. Returns -1
- * when every puzzle is mastered.
+ * Next unmastered puzzle at or after `from` within the open blocks, wrapping
+ * round. Returns -1 when all of them are mastered.
  */
 export function nextIndex(set: WoodpeckerSet, from = set.cursor): number {
-  const n = set.puzzles.length;
+  const n = Math.min(set.puzzles.length, unlockedBlocks(set) * BLOCK_SIZE);
   if (n === 0) return -1;
   const rule = setRule(set);
   for (let step = 0; step < n; step++) {
     const i = (from + step) % n;
-    if (!isMastered(set.puzzles[i], rule)) return i;
+    const p = set.puzzles[i];
+    // A puzzle with a date is waiting for its review, not for practice.
+    if (!isMastered(p, rule) && p.dueAt == null) return i;
   }
   return -1;
+}
+
+export type NextUp = (PuzzleRef & { mode: "review" | "practice" }) | null;
+
+/** What to train next: reviews that are due, then the open block. */
+export function nextUp(store: WoodpeckerStore, set: WoodpeckerSet): NextUp {
+  const review = dueReviews(store, set.kind)[0];
+  if (review) return { ...review, mode: "review" };
+  const index = nextIndex(set);
+  return index >= 0 ? { setId: set.id, index, mode: "practice" } : null;
 }
 
 export function activeSet(store: WoodpeckerStore, kind: SetKind): WoodpeckerSet | null {
@@ -223,8 +387,20 @@ export interface AttemptOutcome {
   newlyMastered: boolean;
   setComplete: boolean;
   firstAttempt: boolean;
+  /** This attempt was a scheduled review. */
+  wasReview: boolean;
+  /** Days until the next review, or null when none is scheduled. */
+  nextReviewDays: number | null;
+  /** 1-based number of the block this attempt opened, if any. */
+  unlockedBlock: number | null;
+  /** False when the browser could not save the result. */
+  saved: boolean;
 }
 
+/**
+ * `correct` means solved without help. A solve with a hint is passed as
+ * correct: false, usedHint: true and is treated like a miss.
+ */
 export function recordAttempt(store: WoodpeckerStore, a: AttemptInput): AttemptOutcome | null {
   const set = store.sets.find((s) => s.id === a.setId);
   if (!set) return null;
@@ -233,42 +409,84 @@ export function recordAttempt(store: WoodpeckerStore, a: AttemptInput): AttemptO
 
   const rule = setRule(set);
   const previousStatus = puzzleStatus(p, rule);
-  const firstAttempt = p.attempts === 0;
   const wasMastered = previousStatus === "mastered";
+  const firstAttempt = p.attempts === 0;
+  const wasReview = isDue(p);
+  const clean = a.correct && !a.usedHint;
+  const wasNext = !wasReview && a.index === nextIndex(set);
+  const wasComplete = set.completedAt !== null;
 
-  p.attempts += 1;
-  p.lastAttemptAt = Date.now();
+  // A finished set is no longer cycled, so a puzzle that slips there returns
+  // tomorrow instead. In a live set it rejoins the practice cycle right away.
+  const backToPractice = () => {
+    p.reviewStage = 0;
+    p.dueAt = wasComplete ? dayStart(1) : null;
+  };
 
-  if (!a.correct) {
-    // A miss means you don't own it yet — reset the best time so it comes
-    // back around in the cycle, even if it was mastered before.
-    p.bestTimeMs = null;
-  } else if (!a.usedHint && !a.isRetry) {
-    p.solves += 1;
-    if (p.bestTimeMs === null || a.solveTimeMs < p.bestTimeMs) {
-      p.bestTimeMs = a.solveTimeMs;
+  if (a.isRetry) {
+    // Straight after seeing it go wrong: useful practice, but proves nothing.
+    p.lastAttemptAt = Date.now();
+  } else {
+    p.attempts += 1;
+    p.lastAttemptAt = Date.now();
+    if (firstAttempt) {
+      p.firstTry = clean;
+      p.firstTryAt = p.lastAttemptAt;
     }
-    const day = todayKey();
-    store.solvedByDay[day] = (store.solvedByDay[day] ?? 0) + 1;
-  }
-  // hint-solve / retry-solve: attempt counted, nothing else changes
 
-  set.cursor = (a.index + 1) % set.puzzles.length;
+    if (!clean) {
+      p.bestTimeMs = null;
+      backToPractice();
+    } else {
+      p.solves += 1;
+      const day = todayKey();
+      store.solvedByDay[day] = (store.solvedByDay[day] ?? 0) + 1;
+      const inTime = rule === "anySolve" || a.solveTimeMs < MASTERY_MS;
+      if (wasReview && !inTime) {
+        p.bestTimeMs = a.solveTimeMs; // found it, but no longer quickly
+        backToPractice();
+      } else {
+        p.bestTimeMs = Math.min(p.bestTimeMs ?? Infinity, a.solveTimeMs);
+        if (inTime && (wasReview || !wasMastered)) {
+          p.reviewStage = wasReview && wasMastered ? (p.reviewStage ?? 0) + 1 : 0;
+          p.dueAt = isLearned(p) ? null : dayStart(REVIEW_DAYS[p.reviewStage]);
+        }
+      }
+    }
+  }
+
+  // Jumping to a square to practise it must not lose your place in the block.
+  if (wasNext) set.cursor = (a.index + 1) % set.puzzles.length;
+
+  const openBefore = unlockedBlocks(set);
+  unlockFinishedBlocks(set);
+  const openAfter = unlockedBlocks(set);
 
   const status = puzzleStatus(p, rule);
-  const newlyMastered = status === "mastered" && !wasMastered;
   const setComplete = set.puzzles.every((q) => isMastered(q, rule));
   if (setComplete && !set.completedAt) set.completedAt = Date.now();
 
-  saveStore(store);
-  return { status, previousStatus, newlyMastered, setComplete, firstAttempt };
+  return {
+    status,
+    previousStatus,
+    newlyMastered: status === "mastered" && !wasMastered,
+    setComplete,
+    firstAttempt,
+    wasReview,
+    nextReviewDays: p.dueAt == null ? null : Math.max(0, Math.round((p.dueAt - dayStart()) / 86_400_000)),
+    unlockedBlock: openAfter > openBefore ? openAfter : null,
+    saved: saveStore(store),
+  };
 }
 
 /** Move the sequential cursor past `index` without recording an attempt. */
 export function skipPuzzle(store: WoodpeckerStore, setId: string, index: number): void {
   const set = store.sets.find((s) => s.id === setId);
   if (!set || set.puzzles.length === 0) return;
-  set.cursor = (index + 1) % set.puzzles.length;
+  const p = set.puzzles[index];
+  // A skipped review waits until tomorrow, or it would be served straight back.
+  if (p && isDue(p)) p.dueAt = dayStart(1);
+  else set.cursor = (index + 1) % set.puzzles.length;
   saveStore(store);
 }
 
@@ -314,14 +532,9 @@ function weaknessThemes(): string[] {
     "Back Rank Mates": "backRankMate", "Smothered Mates": "smotheredMate",
     "Checkmates": "backRankMate", "Winning Captures": "fork", "Checks": "fork",
   };
-  try {
-    const raw = localStorage.getItem("ctt_game_analysis");
-    if (!raw) return [];
-    const ga = JSON.parse(raw) as { weaknesses?: Array<{ pattern: string }> };
-    return Array.from(new Set((ga.weaknesses ?? []).map((w) => map[w.pattern]).filter(Boolean)));
-  } catch {
-    return [];
-  }
+  const username = getUsername();
+  const analysis = username ? loadAnalysis(username) : null;
+  return Array.from(new Set((analysis?.weaknesses ?? []).map((w) => map[w.pattern]).filter(Boolean)));
 }
 
 function makePuzzle(
@@ -402,25 +615,40 @@ function pickFromCache(
   return out.sort((a, b) => a.rating - b.rating);
 }
 
-function ownGamePuzzles(used: Set<string>, max: number): WoodpeckerPuzzle[] {
-  try {
-    const raw = localStorage.getItem("ctt_custom_puzzles_generated");
-    if (!raw) return [];
-    const gen = JSON.parse(raw) as Array<{ id: string; fen: string; moves: string[]; rating?: number; pattern?: string }>;
-    const out: WoodpeckerPuzzle[] = [];
-    for (const g of gen ?? []) {
-      if (out.length >= max) break;
-      if (!g?.id || !g.fen || !Array.isArray(g.moves) || g.moves.length === 0) continue;
-      const id = `own_${g.id}`;
-      if (used.has(id)) continue;
-      const solution = g.moves.length % 2 === 0 ? g.moves.slice(0, -1) : g.moves;
-      if (solution.length === 0) continue;
-      out.push(makePuzzle(id, g.fen, solution, g.rating ?? 1500, (g.pattern ?? "own game").toLowerCase(), "own-game"));
-    }
-    return out;
-  } catch {
-    return [];
+/** Same position = same puzzle, whichever analysis run found it. */
+function positionKey(fen: string): string {
+  return fen.split(" ").slice(0, 4).join(" ");
+}
+
+/** Chances the player missed in their own games, most recent first. */
+function ownGamePuzzles(store: WoodpeckerStore, max: number): WoodpeckerPuzzle[] {
+  const username = getUsername();
+  const analysis = username ? loadAnalysis(username) : null;
+  const seen = new Set(store.sets.flatMap((s) => s.puzzles.map((p) => positionKey(p.fen))));
+  const out: WoodpeckerPuzzle[] = [];
+  for (const m of analysis?.missedTactics ?? []) {
+    if (out.length >= max) break;
+    const key = positionKey(m.fen);
+    if (!m.bestLine?.length || m.bestLine.length % 2 === 0 || seen.has(key)) continue;
+    seen.add(key);
+    const p = makePuzzle(
+      `own_${scramble(key).toString(36)}`, m.fen, m.bestLine, m.rating ?? 1500, m.pattern.toLowerCase(), "own-game"
+    );
+    p.meta = {
+      youPlayed: m.playedSan, best: m.bestSan, gameUrl: m.gameUrl, timeClass: m.timeClass, moveNo: m.moveNumber,
+    };
+    out.push(p);
   }
+  return out;
+}
+
+/** Spread `extra` evenly through `base`, so every block gets its share. */
+function spreadThrough<T>(base: T[], extra: T[]): T[] {
+  const total = base.length + extra.length;
+  const slots = new Set(extra.map((_, i) => Math.floor(((i + 0.5) * total) / extra.length)));
+  const rest = [...base];
+  const added = [...extra];
+  return Array.from({ length: total }, (_, i) => (slots.has(i) ? added.shift() : rest.shift()) as T);
 }
 
 function anchorRating(store: WoodpeckerStore, kind: SetKind): number {
@@ -442,19 +670,17 @@ export async function generateSet(store: WoodpeckerStore, kind: SetKind): Promis
   let ceiling: number;
 
   if (kind === "speed") {
-    // Just above the current level.
+    // At the player's level and up to 200 above it.
     floor = target;
     ceiling = target + 200;
-    const own = ownGamePuzzles(used, 20);
-    for (const p of own) used.add(p.id);
+    const own = ownGamePuzzles(store, OWN_GAME_PUZZLES_PER_SET);
     const fromCache = pickFromCache(cache, SPEED_SET_SIZE - own.length, floor, ceiling, used, {
       weakThemes: weaknessThemes(),
       weakShare: 0.5,
       minMoves: 2,
     });
-    // Own-game positions first (they're the reason this app exists), then the
-    // cache puzzles in ascending difficulty.
-    puzzles = [...own, ...fromCache];
+    // Easier to harder, with the player's own games mixed into every block.
+    puzzles = spreadThrough(fromCache, own);
   } else {
     // Much harder, and longer: prefer lines with 3+ player moves.
     floor = target + 400;
@@ -478,10 +704,84 @@ export async function generateSet(store: WoodpeckerStore, kind: SetKind): Promis
     createdAt: Date.now(),
     completedAt: null,
     masteryRule: kind === "calculation" ? "anySolve" : "under10s",
+    unlockedBlocks: 1,
   };
+  // Loading the puzzles took a moment. If another tab built this set
+  // meanwhile, use that one and don't overwrite it.
+  store.sets = loadStore().sets;
+  const existing = store.sets.find((s) => s.kind === kind && s.setNumber === setNumber);
+  if (existing) return existing;
   store.sets.push(set);
   saveStore(store);
   return set;
+}
+
+/**
+ * Swap newly found missed chances into untried slots of a live set, so each
+ * weekly check of the games feeds the training. Returns how many were added.
+ */
+export function addOwnGamePuzzles(store: WoodpeckerStore, setId: string): number {
+  const set = store.sets.find((s) => s.id === setId);
+  if (!set || set.kind !== "speed" || set.completedAt) return 0;
+  const have = set.puzzles.filter((p) => p.source === "own-game").length;
+  const own = ownGamePuzzles(store, OWN_GAME_PUZZLES_PER_SET - have);
+  const free = set.puzzles.flatMap((p, i) => (p.attempts === 0 && p.source === "lichess" ? [i] : []));
+  const count = Math.min(own.length, free.length);
+  for (let i = 0; i < count; i++) {
+    set.puzzles[free[Math.floor(((i + 0.5) * free.length) / count)]] = own[i];
+  }
+  if (count > 0) saveStore(store);
+  return count;
+}
+
+// ── Difficulty ──────────────────────────────────────────────────────────────
+
+const LOWEST_FLOOR = 600;
+const HIGHEST_FLOOR = 2400;
+
+/**
+ * Make the untouched part of a set easier or harder. Anything already
+ * attempted stays, so no progress is lost.
+ */
+export async function shiftDifficulty(store: WoodpeckerStore, setId: string, delta: number): Promise<number> {
+  const cache = await loadCache();
+  store.sets = loadStore().sets;
+  const set = store.sets.find((s) => s.id === setId);
+  if (!set) return 0;
+  const floor = Math.max(LOWEST_FLOOR, Math.min(HIGHEST_FLOOR, set.ratingFloor + delta));
+  const moved = floor - set.ratingFloor;
+  const slots = set.puzzles.flatMap((p, i) => (p.attempts === 0 && p.source === "lichess" ? [i] : []));
+  if (moved === 0 || slots.length === 0) return 0;
+
+  const used = usedIdsAcrossAllSets(store);
+  const fresh = pickFromCache(cache, slots.length, floor, set.ratingCeiling + moved, used, {
+    weakThemes: set.kind === "speed" ? weaknessThemes() : [],
+    weakShare: 0.5,
+    minMoves: set.kind === "calculation" ? 6 : 2,
+  });
+  fresh.forEach((p, i) => { set.puzzles[slots[i]] = p; });
+  set.ratingFloor = floor;
+  set.ratingCeiling += moved;
+  set.targetRating += moved;
+  set.tunedAt = Date.now();
+  saveStore(store);
+  return fresh.length;
+}
+
+const TRIES_BEFORE_ADVICE = 15;
+
+/** Suggest a change once there are enough first attempts to judge by. */
+export function difficultyAdvice(set: WoodpeckerSet): "easier" | "harder" | null {
+  if (!set.puzzles.some((p) => p.attempts === 0 && p.source === "lichess")) return null;
+  const tries = set.puzzles.filter(
+    (p) => p.source === "lichess" && (p.firstTryAt ?? 0) > (set.tunedAt ?? 0)
+  );
+  if (tries.length < TRIES_BEFORE_ADVICE) return null;
+  const recent = tries.sort((a, b) => (b.firstTryAt ?? 0) - (a.firstTryAt ?? 0)).slice(0, 30);
+  const rate = recent.filter((p) => p.firstTry).length / recent.length;
+  if (rate < 0.45) return "easier";
+  if (rate > 0.92) return "harder";
+  return null;
 }
 
 /**
@@ -644,6 +944,7 @@ export function importOwnPuzzles(
     createdAt: Date.now(),
     completedAt: null,
     masteryRule: opts.masteryRule ?? "under10s",
+    unlockedBlocks: 1,
   };
   store.sets.push(set);
   saveStore(store);

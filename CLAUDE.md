@@ -1,113 +1,59 @@
 # Chess Tactics Trainer — Developer Context
 
-## Overview
-Next.js web app for chess improvement through personalized tactical training. Live at chesstacticstrainer.com. Deployed on Vercel.
+@AGENTS.md
 
-## Tech Stack
-- **Framework:** Next.js 15 (App Router, `"use client"` components)
-- **Language:** TypeScript
-- **Chess logic:** chess.js
-- **Board rendering:** react-chessboard (ChessBoard component)
-- **Engine:** Stockfish WASM (client-side, lazy-loaded)
-- **Styling:** Inline styles (dark theme, no CSS framework)
-- **State:** localStorage only — no database, no user accounts
-- **Deployment:** Vercel (`vercel --prod --yes` — does NOT auto-deploy from GitHub)
+## What this is
+A chess tactics trainer in the spirit of the Woodpecker Method. The owner's vision:
 
-## Key Architecture Decisions
-- **Client-side only** — all analysis, storage, and puzzle logic runs in the browser
-- **localStorage for everything** — user data, mastery progress, analysis results, settings
-- **No backend** — Chess.com/Lichess APIs called directly from client
-- **Lazy-load lichess-puzzles** — `data/lichess-puzzles.ts` is a massive file (~3MB). NEVER import it at the top level of a component or lib file. Always use `const { cachedPuzzlesByTheme } = await import("@/data/lichess-puzzles")` inside async functions. Top-level imports crash pages on Vercel.
+1. Connect a Chess.com profile and analyse its games.
+2. Build a set of 200 puzzles at or just above the player's level.
+3. Train in blocks of 50. Every puzzle mastered in under 10 seconds unlocks the next block.
+4. Spaced repetition on every mastered puzzle.
+5. A hint, and an in-depth study panel, when stuck.
 
-## Critical Gotchas
-1. **Lichess puzzle imports** — MUST be dynamic/lazy. Top-level `import { cachedPuzzlesByTheme } from "@/data/lichess-puzzles"` will crash any page that includes the component. Use `await import()` inside functions.
-2. **Vercel deployment** — Run `vercel --prod --yes` manually after each push. No auto-deploy.
-3. **Object.entries/Object.values** — Always null-guard: `Object.entries(data ?? {})`. localStorage data can be null/malformed.
-4. **Chess.com API** — Usernames must be `.toLowerCase()`. Don't use `User-Agent` header (mobile Safari blocks it). Use `Accept: application/json` + `redirect: "follow"`.
-5. **SSR guards** — Many functions need `if (typeof window === "undefined") return` guards since components are `"use client"` but may still SSR.
-6. **useState initialization from localStorage** — Use lazy initializer `useState(() => { if (typeof window === "undefined") return default; return readFromLocalStorage(); })` to avoid hydration mismatches and paywall flashes.
+Judge new work against that list. It is a personal app today and may become a paid product, so don't hardcode a player.
 
-## Project Structure
+## Stack
+Next.js 16 (App Router), React 19, TypeScript, chess.js, chessground, Stockfish WASM in a web worker, Vitest. Inline styles, dark theme. No backend, no accounts: everything is in localStorage.
+
+## Commands
+- `npm run dev`, `npm run build`, `npm run lint`
+- `npm test` — training rules, profile, backup
+- `npx tsc --noEmit`
+
+## Deployment
+- Live: chesstacticstrainer.com, on **Vercel project `chess-tactics-trainer-v2`** (checked 2026-12-24). `chess-tactics-trainer` is an unused twin.
+- Pushing does not deploy. Run `vercel --prod --yes` from a checkout linked to the `-v2` project.
+- The app needs no environment variables and has never used Supabase.
+
+## How it fits together
 ```
-app/                          # Next.js App Router pages
-  app/                        # Main app routes (behind nav)
-    training-plan/            # Training Plan dashboard
-    training/                 # Active puzzle training session
-    patterns/                 # Drill Tactics (by pattern)
-    custom-puzzles/           # Custom Puzzles (Pro feature)
-    threat-detection/         # Threat Detection training
-    calibration/              # Onboarding calibration flow
-    tools/                    # Tools page (CCT Trainer, etc.)
-    settings/                 # User settings
-    debug/                    # Debug page (beta testers only)
-  beta/                       # Beta access URL (auto-unlocks Pro)
-  free/                       # Free tier testing URL
-  pricing/                    # Pricing page
+ProfileGate            asks for a Chess.com username, then renders the app
+lib/profile.ts         username, ratings, starting level (peak puzzle rating − 100)
+lib/analysis-runner.ts one analysis at a time, progress, other-tab and crash handling
+lib/game-analysis.ts   checks every move of the last 50 games with Stockfish
+lib/woodpecker.ts      sets, blocks, reviews, difficulty: all training rules live here
+lib/stockfish-client.ts StockfishClient (batch) and LiveEngine (study panel)
+lib/backup.ts          full backup and restore
 
-components/
-  TrainingPlan.tsx            # Training Plan dashboard (large file)
-  TrainingSession.tsx         # Puzzle training with TacticBoard (large file, exports TacticBoard)
-  CustomPuzzles.tsx           # Custom Puzzles feature (Pro)
-  ThreatDetection.tsx         # Threat Detection training
-  CalibrationFlow.tsx         # Onboarding calibration
-  ChessBoard.tsx              # Board rendering wrapper
-  StockfishAnalysis.tsx       # Stockfish analysis overlay
-  AppNav.tsx                  # Navigation bar
-  Puzzle.tsx                  # Drill Tactics puzzle component
-
-lib/
-  storage.ts                  # All localStorage helpers (large file)
-  game-analysis.ts            # Canonical game analysis pipeline (shared by Training Plan + Custom Puzzles)
-  custom-puzzle-generator.ts  # Stockfish WASM puzzle generation
-  threat-puzzles.ts           # Threat Detection puzzle inversion
-  beta.ts                     # Beta access utilities
-  percentile.ts               # Rating percentile calculations
-
-data/
-  lichess-puzzles.ts          # Cached Lichess puzzle database (~3MB, LAZY LOAD ONLY)
-
-public/
-  stockfish/                  # Stockfish WASM files
+/app/training          WoodpeckerTrainer → TacticBoard, StockfishAnalysis (study panel)
+/app/training-plan     Progress
+/app/settings          Settings, including links to the extra tools
 ```
+Extra tools (Threat Detection, Drill Tactics, Custom Puzzles, Tools, Dashboard) are off the menu and linked from Settings. `TrainingSession.tsx`, `TrainingPlan.tsx` and `lib/fsrs.ts` belong to the older design; only the extra tools use them.
 
-## Key Components
+## Training rules
+- Mastered: a clean solve (no hint, not a retry) under 10 seconds. Calculation sets: any clean solve.
+- Reviews 1, 3, 7 and 21 days after mastering, served before new practice. A miss, hint or slow solve sends the puzzle back to practice. After the fourth review it is learned.
+- Opening the study panel before solving counts as a miss: it shows the answer.
+- Set 1 is built after the game analysis finishes. Missed chances from later analyses replace untried puzzles in the current set.
 
-### TacticBoard (TrainingSession.tsx)
-The main puzzle-solving component. Exported and reused by Custom Puzzles. Includes:
-- Chess board with move validation
-- CCT sidebar (Checks/Captures/Threats)
-- Analyze with Engine button
-- Puzzle Settings
-- Timer support
-
-### Mastery System
-- 1 correct solve under 10 seconds = 1 mastery hit
-- Wrong answer resets mastery progress to 0
-- Puzzles served in daily batches based on daily goal setting
-- Training and Custom Puzzles have SEPARATE mastery sets
-
-### Game Analysis Pipeline (lib/game-analysis.ts)
-- Fetches games from Chess.com/Lichess
-- Detects missed tactics using chess.js heuristics
-- Writes to `ctt_game_analysis` localStorage key
-- Used by BOTH Training Plan and Custom Puzzles (do not duplicate)
-
-## localStorage Keys (important ones)
-- `ctt_game_analysis` — canonical game analysis results
-- `ctt_custom_analysis` — Custom Puzzles analysis cache
-- `ctt_calibration_rating` — user's calibration rating
-- `ctt_sub_tier` — "0" (free), "1" (improver), "2" (pro/serious)
-- `ctt_beta_tester` — "true" for beta users
-- `ctt_mastery_progress` — Training mastery sets
-- `ctt_custom_mastery_set` — Custom Puzzles mastery set
-- `ctt_threat_detection_progress` — Threat Detection stats
-- `ctt_puzzle_settings` — timer, CCT mode settings
-
-## Feature Tiers
-- **Free:** Training Plan, Training, Drill Tactics, Threat Detection
-- **Pro:** Custom Puzzles, advanced analytics
-- **Beta:** `/beta` URL auto-unlocks Pro + shows beta badge
-
-## Eddy's Chess.com
-- Username: Eddy0302 (lowercase: eddy0302)
-- Ratings: Bullet ~813, Blitz ~1073, Rapid ~1313
+## Gotchas
+1. **Never import `@/data/lichess-puzzles` at the top level** of anything Training uses. It is ~3 MB. Use `await import()` inside a function.
+2. **Read before you write.** Call `loadStore()` right before changing training data, or a second tab's progress is overwritten.
+3. **`saveStore` returns false when storage is full.** Tell the player; don't swallow it.
+4. **Old saved data must keep working.** New fields on sets and puzzles are optional and filled in by `reconcile()` in `lib/woodpecker.ts`.
+5. **Bump `ANALYSIS_VERSION`** when the analysis method changes, so stored results are redone.
+6. **Lichess convention:** `fen` is before the opponent's move `moves[0]`; the player's solution starts at `moves[1]`.
+7. **Chess.com API:** lowercase usernames, no custom `User-Agent` header (mobile Safari blocks it). It publishes only the highest and lowest puzzle rating, not the current one.
+8. localStorage is unavailable during server rendering: read it in an effect or behind a `typeof window` check.

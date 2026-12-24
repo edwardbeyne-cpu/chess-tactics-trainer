@@ -1,112 +1,166 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { TacticBoard } from "@/components/TrainingSession";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { TacticBoard } from "@/components/TacticBoard";
 import StockfishAnalysis from "@/components/StockfishAnalysis";
-import { recordActivityToday, updateTacticsRating } from "@/lib/storage";
+import { getDailyTargetSettings, recordActivityToday, updateTacticsRating } from "@/lib/storage";
+import { getAnalysisState, loadAnalysis, startAnalysis, subscribeAnalysis, type AnalysisState } from "@/lib/analysis-runner";
+import { getUsername } from "@/lib/profile";
 import {
-  defaultSet,
-  deleteSet,
-  ensureActiveSets,
-  generateSet,
-  importOwnPuzzles,
-  loadStore,
-  nextIndex,
-  puzzleStatus,
-  recordAttempt,
-  setMasteryRule,
-  setRule,
-  setsOfKind,
-  skipPuzzle,
-  solvedToday,
-  summarize,
-  FAST_MS,
-  MASTERY_MS,
-  type MasteryRule,
-  type PuzzleStatus,
-  type SetKind,
-  type WoodpeckerPuzzle,
-  type WoodpeckerSet,
+  BLOCK_SIZE, FAST_MS, MASTERY_MS, REVIEW_DAYS,
+  addOwnGamePuzzles, blockCount, blockOf, blockPuzzles, defaultSet, deleteSet, difficultyAdvice, dueReviews, ensureActiveSets,
+  generateSet, importOwnPuzzles, isDue, isLearned, loadStore, nextUp, puzzleStatus, recordAttempt, setMasteryRule,
+  setRule, setsOfKind, shiftDifficulty, skipPuzzle, solvedToday, summarize, unlockedBlocks,
+  type AttemptOutcome, type MasteryRule, type NextUp, type PuzzleStatus, type SetKind, type WoodpeckerPuzzle,
+  type WoodpeckerSet, type WoodpeckerStore,
 } from "@/lib/woodpecker";
 
-type Store = ReturnType<typeof loadStore>;
+// ── Look ────────────────────────────────────────────────────────────────────
 
-// ── Status palette ──────────────────────────────────────────────────────────
-
-const STATUS_STYLE: Record<PuzzleStatus, { bg: string; fg: string; label: string }> = {
-  new:      { bg: "#1e293b", fg: "#64748b", label: "Not tried" },
-  missed:   { bg: "#7f1d1d", fg: "#fca5a5", label: "Missed" },
-  slow:     { bg: "#78350f", fg: "#fcd34d", label: "Solved, over 30s" },
-  fast:     { bg: "#1e3a8a", fg: "#93c5fd", label: "Solved, under 30s" },
-  mastered: { bg: "#14532d", fg: "#86efac", label: "Mastered, under 10s" },
+const STATUS: Record<PuzzleStatus, { bg: string; fg: string; label: string }> = {
+  new: { bg: "#1e293b", fg: "#94a3b8", label: "Not tried" },
+  missed: { bg: "#7f1d1d", fg: "#fecaca", label: "Missed or used a hint" },
+  slow: { bg: "#78350f", fg: "#fde68a", label: "Solved, over 30s" },
+  fast: { bg: "#1e3a8a", fg: "#bfdbfe", label: "Solved, under 30s" },
+  mastered: { bg: "#166534", fg: "#bbf7d0", label: "Mastered" },
 };
 
-const SPEED_LEGEND: PuzzleStatus[] = ["new", "missed", "slow", "fast", "mastered"];
-const CALC_LEGEND: PuzzleStatus[] = ["new", "missed", "mastered"];
+const CARD: React.CSSProperties = {
+  backgroundColor: "#13132b", border: "1px solid #2e3a5c", borderRadius: "12px", padding: "1rem 1.1rem",
+};
+const PRIMARY: React.CSSProperties = {
+  backgroundColor: "#4ade80", color: "#0f0f1a", border: "none", borderRadius: "10px",
+  padding: "0.9rem 1.75rem", fontWeight: 800, fontSize: "1rem", cursor: "pointer",
+};
+const QUIET: React.CSSProperties = {
+  backgroundColor: "transparent", color: "#cbd5e1", border: "1px solid #3a4a6a", borderRadius: "8px",
+  padding: "0.5rem 0.9rem", fontSize: "0.85rem", fontWeight: 600, cursor: "pointer",
+};
 
-function fmtTime(ms: number | null): string {
-  if (ms === null) return "—";
-  return ms < 10_000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms / 1000)}s`;
+const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const themeLabel = (t: string) => t.replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase()).trim();
+const inDays = (n: number) => (n <= 0 ? "today" : n === 1 ? "tomorrow" : `in ${n} days`);
+
+function setName(set: WoodpeckerSet): string {
+  if (set.kind === "speed") return `Set ${set.setNumber}`;
+  if (set.kind === "calculation") return `Calculation ${set.setNumber}`;
+  return set.label ?? `My games ${set.setNumber}`;
 }
 
-function themeLabel(t: string): string {
-  return t.replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase()).trim();
-}
+// ── Pieces ──────────────────────────────────────────────────────────────────
 
-// ── Stopwatch ───────────────────────────────────────────────────────────────
-
-function Stopwatch({ startedAt, running, kind }: { startedAt: number; running: boolean; kind: SetKind }) {
-  const [now, setNow] = useState(() => Date.now());
+function Stopwatch({ startedAt, stoppedAt, untimed }: { startedAt: number; stoppedAt: number | null; untimed: boolean }) {
+  const [now, setNow] = useState(startedAt);
   useEffect(() => {
-    if (!running) return;
+    if (stoppedAt !== null) return;
     const id = setInterval(() => setNow(Date.now()), 100);
     return () => clearInterval(id);
-  }, [running]);
-  const elapsed = Math.max(0, (running ? now : startedAt) - startedAt);
-  const color = kind === "calculation"
-    ? "#94a3b8"
-    : elapsed < MASTERY_MS ? "#4ade80" : elapsed < FAST_MS ? "#60a5fa" : "#f59e0b";
+  }, [stoppedAt]);
+  const elapsed = Math.max(0, (stoppedAt ?? now) - startedAt);
+  const color = untimed ? "#cbd5e1" : elapsed < MASTERY_MS ? "#4ade80" : elapsed < FAST_MS ? "#93c5fd" : "#fbbf24";
   return (
-    <span style={{ fontFamily: "monospace", fontSize: "1.1rem", fontWeight: 700, color, minWidth: "4.5rem", textAlign: "right" }}>
-      ⏱ {(elapsed / 1000).toFixed(1)}s
+    <span style={{ color, fontSize: "1.15rem", fontWeight: 800, fontVariantNumeric: "tabular-nums", minWidth: "3.6rem", textAlign: "right" }}>
+      {seconds(elapsed)}
     </span>
   );
 }
 
-// ── Tracker grid ────────────────────────────────────────────────────────────
+function Bar({ value, max, color = "#4ade80" }: { value: number; max: number; color?: string }) {
+  return (
+    <div style={{ height: "8px", backgroundColor: "#0a0a14", borderRadius: "999px", overflow: "hidden" }}>
+      <div style={{ height: "100%", width: `${max ? (value / max) * 100 : 0}%`, backgroundColor: color, transition: "width 0.4s" }} />
+    </div>
+  );
+}
 
-function TrackerGrid({
-  set, currentIndex, onPick,
-}: { set: WoodpeckerSet; currentIndex: number; onPick: (i: number) => void }) {
-  const cols = 25;
+/** Shown on a fresh browser while the games are checked and Set 1 is built. */
+function Preparing({ state, building, onSkip }: { state: AnalysisState; building: boolean; onSkip: () => void }) {
+  const checking = state.phase === "checking" && state.total > 0;
+  return (
+    <div style={{ maxWidth: "440px", margin: "clamp(2rem, 14vh, 8rem) auto 0" }}>
+      <h1 style={{ color: "#e2e8f0", fontSize: "1.4rem", fontWeight: 800, margin: "0 0 0.5rem" }}>
+        {building ? "Picking your 200 puzzles" : "Checking your last 50 games"}
+      </h1>
+      <p style={{ color: "#94a3b8", lineHeight: 1.55, margin: "0 0 1.1rem" }}>
+        {building
+          ? "Almost ready."
+          : "Stockfish is looking at every move for tactics you missed. The ones it finds go into your set."}
+      </p>
+      {!building && (
+        <>
+          <Bar value={checking ? state.done : 0} max={checking ? state.total : 1} />
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "0.7rem", color: "#94a3b8", fontSize: "0.88rem" }}>
+            <span>
+              {checking ? `${state.done.toLocaleString()} of ${state.total.toLocaleString()} moves`
+                : state.phase === "elsewhere" ? "Running in another tab" : "Getting your games"}
+            </span>
+            <button onClick={onSkip} style={{ ...QUIET, padding: "0.4rem 0.7rem" }}>Start without my games</button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function BlockTabs({ set, shown, onShow }: { set: WoodpeckerSet; shown: number; onShow: (b: number) => void }) {
+  const open = unlockedBlocks(set);
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: `repeat(${Math.min(4, blockCount(set))}, 1fr)`, gap: "0.4rem" }}>
+      {Array.from({ length: blockCount(set) }, (_, b) => {
+        const s = summarize(set, blockPuzzles(set, b));
+        const locked = b >= open;
+        const active = b === shown;
+        return (
+          <button
+            key={b}
+            onClick={() => onShow(b)}
+            disabled={locked}
+            title={locked ? `Opens when block ${b} is mastered` : undefined}
+            style={{
+              padding: "0.55rem 0.3rem", borderRadius: "10px", cursor: locked ? "default" : "pointer",
+              backgroundColor: active ? "#0d2218" : "#0d1621",
+              border: `1px solid ${active ? "#4ade80" : "#2e3a5c"}`, opacity: locked ? 0.55 : 1,
+            }}
+          >
+            <div style={{ color: "#e2e8f0", fontWeight: 700, fontSize: "0.85rem" }}>Block {b + 1}</div>
+            <div style={{ color: s.mastered === s.total ? "#4ade80" : "#94a3b8", fontSize: "0.78rem", fontVariantNumeric: "tabular-nums" }}>
+              {locked ? "Locked" : `${s.mastered}/${s.total}`}
+            </div>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function BlockGrid({ set, block, currentIndex, onPick }: {
+  set: WoodpeckerSet; block: number; currentIndex: number; onPick: (i: number) => void;
+}) {
   const rule = setRule(set);
   return (
-    <div style={{ display: "grid", gridTemplateColumns: `repeat(${cols}, 1fr)`, gap: "3px" }}>
-      {set.puzzles.map((p, i) => {
-        const st = puzzleStatus(p, rule);
-        const s = STATUS_STYLE[st];
-        const isCurrent = i === currentIndex;
+    <div className="wp-grid">
+      {blockPuzzles(set, block).map((p, n) => {
+        const i = block * BLOCK_SIZE + n;
+        const st = STATUS[puzzleStatus(p, rule)];
+        const title = [
+          `#${i + 1}`, st.label,
+          p.bestTimeMs !== null ? `best ${seconds(p.bestTimeMs)}` : "",
+          isLearned(p) ? "learned" : p.dueAt != null ? `review ${new Date(p.dueAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : "",
+          p.source === "own-game" ? "from your game" : "",
+        ].filter(Boolean).join(" · ");
         return (
           <button
             key={p.id}
             onClick={() => onPick(i)}
-            title={`#${i + 1} · ${p.rating} · ${themeLabel(p.theme)}${p.source === "own-game" ? " · from your game" : ""}\n${s.label}${p.bestTimeMs !== null ? ` · best ${fmtTime(p.bestTimeMs)}` : ""}${p.attempts ? ` · ${p.attempts} attempt${p.attempts > 1 ? "s" : ""}` : ""}`}
+            title={title}
+            aria-label={title}
             style={{
-              aspectRatio: "1",
-              minWidth: 0,
-              backgroundColor: s.bg,
-              color: s.fg,
-              border: isCurrent ? "2px solid #e2e8f0" : p.source === "own-game" ? "1px solid #f59e0b" : "1px solid transparent",
-              borderRadius: "4px",
-              fontSize: "0.6rem",
-              fontWeight: isCurrent ? 800 : 600,
-              cursor: "pointer",
-              padding: 0,
-              lineHeight: 1,
-              transition: "transform 0.1s",
+              aspectRatio: "1", minWidth: 0, padding: 0, borderRadius: "5px", cursor: "pointer",
+              backgroundColor: st.bg, color: st.fg, fontSize: "0.72rem", fontWeight: 700,
+              fontVariantNumeric: "tabular-nums",
+              border: i === currentIndex ? "2px solid #ffffff" : p.source === "own-game" ? "1px solid #f59e0b" : "1px solid transparent",
             }}
-            onMouseEnter={(e) => { e.currentTarget.style.transform = "scale(1.25)"; e.currentTarget.style.zIndex = "1"; }}
-            onMouseLeave={(e) => { e.currentTarget.style.transform = "scale(1)"; e.currentTarget.style.zIndex = "0"; }}
           >
             {i + 1}
           </button>
@@ -116,489 +170,517 @@ function TrackerGrid({
   );
 }
 
-// ── Main ────────────────────────────────────────────────────────────────────
+// ── Trainer ─────────────────────────────────────────────────────────────────
+
+type Screen = "loading" | "preparing" | "building" | "start" | "training";
+
+/** Tells the player what the attempt did and what happens to the puzzle now. */
+function describe(o: AttemptOutcome, r: { correct: boolean; usedHint: boolean; isRetry: boolean; ms: number }): { good: boolean; text: string } {
+  if (r.isRetry) return { good: r.correct, text: r.correct ? "Solved on the retry. You'll see it again for real." : "Not that one either." };
+  if (r.usedHint && !r.correct) return { good: false, text: "Solved with a hint. It comes back until you solve it alone." };
+  if (!r.correct) return { good: false, text: o.wasReview ? "Missed. Back into practice." : "Missed. It comes back this block." };
+  const t = seconds(r.ms);
+  if (o.wasReview && o.status !== "mastered") return { good: false, text: `${t}. Right, but over 10s, so it goes back into practice.` };
+  if (o.wasReview) return { good: true, text: o.nextReviewDays === null ? `${t}. Learned for good.` : `${t}. Next review ${inDays(o.nextReviewDays)}.` };
+  if (o.newlyMastered) return { good: true, text: `${t}. Mastered. Review ${inDays(o.nextReviewDays ?? 1)}.` };
+  if (o.status === "mastered") return { good: true, text: `${t}. Already mastered.` };
+  return { good: true, text: `${t}. Right. Under 10s masters it.` };
+}
 
 export default function WoodpeckerTrainer() {
-  const [store, setStore] = useState<Store | null>(null);
+  const [screen, setScreen] = useState<Screen>("loading");
+  const [store, setStore] = useState<WoodpeckerStore | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [currentIndex, setCurrentIndex] = useState(-1);
-  const [boardKey, setBoardKey] = useState(0);
-  const [startedAt, setStartedAt] = useState(() => Date.now());
-  const [solving, setSolving] = useState(true);
-  const [lastOutcome, setLastOutcome] = useState<string | null>(null);
-  const [generating, setGenerating] = useState(false);
-  const [showAnalysis, setShowAnalysis] = useState(false);
-  const [importMsg, setImportMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [current, setCurrent] = useState<NextUp>(null);
+  const [serve, setServe] = useState(0); // new board for every puzzle served
+  const [startedAt, setStartedAt] = useState(0);
+  const [stoppedAt, setStoppedAt] = useState<number | null>(null);
+  const [message, setMessage] = useState<{ good: boolean; text: string } | null>(null);
+  const [opened, setOpened] = useState<number | null>(null);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const [studying, setStudying] = useState(false);
+  const [tried, setTried] = useState<string[] | undefined>();
+  const [shownBlock, setShownBlock] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [analysis, setAnalysis] = useState<AnalysisState>({ phase: "idle" });
+  const [sessionSolved, setSessionSolved] = useState(0);
+  const [dailyGoal, setDailyGoal] = useState(20);
 
-  const retryRef = useRef(false);
+  const scoredRef = useRef(false); // the first result counts, the rest is practice
   const advanceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const advanceRef = useRef<() => void>(() => {});
+  const fileRef = useRef<HTMLInputElement>(null);
+  const skipAnalysisRef = useRef<() => void>(() => {});
 
-  // Boot: load store, make sure a live speed + calculation set exist
+  // ── Boot ──
   useEffect(() => {
     let cancelled = false;
+    const unsubscribe = subscribeAnalysis(setAnalysis);
+
     (async () => {
       const s = loadStore();
-      const hadSets = s.sets.length > 0;
-      if (!hadSets) setGenerating(true);
+      if (setsOfKind(s, "speed").length === 0) {
+        const username = getUsername();
+        if (username && !loadAnalysis(username)) {
+          setAnalysis(getAnalysisState());
+          setScreen("preparing");
+          const skipped = new Promise<void>((resolve) => { skipAnalysisRef.current = resolve; });
+          await Promise.race([startAnalysis(username), skipped]);
+        }
+        if (cancelled) return;
+        setScreen("building");
+      }
       await ensureActiveSets(s);
       if (cancelled) return;
       setStore(s);
-      const first = defaultSet(s, "speed") ?? s.sets[0];
-      setSelectedId(first.id);
-      setCurrentIndex(nextIndex(first));
-      setStartedAt(Date.now());
-      setGenerating(false);
+      setDailyGoal(getDailyTargetSettings().dailyGoal);
+      setSelectedId((defaultSet(s, "speed") ?? s.sets[0]).id);
+      setScreen("start");
     })();
-    return () => { cancelled = true; };
+
+    // Another tab saved progress: show it here too.
+    const onStorage = (e: StorageEvent) => { if (e.key === "ctt_woodpecker" && e.newValue) setStore(loadStore()); };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+      window.removeEventListener("storage", onStorage);
+      if (advanceTimer.current) clearTimeout(advanceTimer.current);
+    };
   }, []);
 
   const set = store?.sets.find((s) => s.id === selectedId) ?? null;
-  const puzzle: WoodpeckerPuzzle | null = set && currentIndex >= 0 ? set.puzzles[currentIndex] ?? null : null;
+  const puzzleSet = store?.sets.find((s) => s.id === current?.setId) ?? null;
+  const puzzle: WoodpeckerPuzzle | null = (current && puzzleSet?.puzzles[current.index]) ?? null;
 
-  const loadPuzzle = useCallback((idx: number) => {
+  // ── Serving puzzles ──
+  const show = useCallback((next: NextUp) => {
     if (advanceTimer.current) clearTimeout(advanceTimer.current);
-    retryRef.current = false;
-    setCurrentIndex(idx);
-    setBoardKey((k) => k + 1);
+    scoredRef.current = false;
+    setCurrent(next);
+    setServe((n) => n + 1);
     setStartedAt(Date.now());
-    setSolving(true);
-    setLastOutcome(null);
-    setShowAnalysis(false);
+    setStoppedAt(null);
+    setMessage(null);
+    setOpened(null);
+    setStudying(false);
+    setTried(undefined);
+    setShownBlock(null);
   }, []);
 
-  const selectSet = useCallback((id: string) => {
-    if (!store) return;
-    const s = store.sets.find((x) => x.id === id);
-    if (!s) return;
-    setSelectedId(id);
-    loadPuzzle(nextIndex(s));
-  }, [store, loadPuzzle]);
+  /** Always read the saved copy first, so a second tab is never overwritten. */
+  const latest = useCallback(
+    (): WoodpeckerStore => (saveFailed && store ? store : loadStore()),
+    [saveFailed, store]
+  );
+
+  const serveNext = useCallback((s: WoodpeckerStore, setId: string | null) => {
+    const active = s.sets.find((x) => x.id === setId);
+    if (active) show(nextUp(s, active));
+  }, [show]);
 
   const advance = useCallback(() => {
-    if (!set) return;
-    loadPuzzle(nextIndex(set));
-  }, [set, loadPuzzle]);
+    const s = latest();
+    setStore(s);
+    serveNext(s, selectedId);
+  }, [latest, serveNext, selectedId]);
+  const advanceRef = useRef(advance);
   useEffect(() => { advanceRef.current = advance; }, [advance]);
 
-  const handleResult = useCallback((correct: boolean, opts?: { usedHint?: boolean }) => {
-    if (!store || !set || !puzzle || currentIndex < 0) return;
-    const solveTimeMs = Date.now() - startedAt;
+  const handleResult = useCallback((correct: boolean, opts?: { usedHint?: boolean; played?: string[] }) => {
+    if (!current || !puzzle || !puzzleSet) return;
+    const ms = Date.now() - startedAt;
     const usedHint = !!opts?.usedHint;
-    const isRetry = retryRef.current;
-    retryRef.current = false;
-    setSolving(false);
+    const isRetry = scoredRef.current;
+    scoredRef.current = true;
+    setStoppedAt(Date.now());
+    if (opts?.played) setTried(opts.played);
 
-    const wasFirst = puzzle.attempts === 0;
-    const outcome = recordAttempt(store, {
-      setId: set.id, index: currentIndex, correct, usedHint, isRetry, solveTimeMs,
-    });
-    // recordAttempt mutates in place; clone the reference so React re-renders
-    setStore({ ...store });
+    const s = latest();
+    const at = s.sets.find((x) => x.id === current.setId)?.puzzles.findIndex((p) => p.id === puzzle.id) ?? -1;
+    if (at < 0) return; // replaced from another tab
+    const outcome = recordAttempt(s, { setId: current.setId, index: at, correct, usedHint, isRetry, solveTimeMs: ms });
+    setStore(s);
+    if (!outcome) return;
+    setSaveFailed(!outcome.saved);
+    setMessage(describe(outcome, { correct, usedHint, isRetry, ms }));
 
-    // Only speed sets feed the tactics (Elo) rating — a slow, untimed calc
-    // solve at +400 would inflate the rating that anchors the next speed set.
-    if (set.kind === "speed" && wasFirst && puzzle.rating > 0) {
+    // Only first tries at rated puzzles say anything about strength.
+    if (puzzleSet.kind === "speed" && puzzle.source === "lichess" && outcome.firstAttempt && !isRetry) {
       updateTacticsRating(puzzle.rating, correct && !usedHint);
     }
-    if (correct) recordActivityToday();
-
-    if (outcome) {
-      const t = fmtTime(solveTimeMs);
-      if (!correct) setLastOutcome("✗ Missed — it comes back around next cycle");
-      else if (usedHint) setLastOutcome(`✓ ${t} with a hint — no credit, you'll see it again`);
-      else if (isRetry) setLastOutcome(`✓ ${t} on retry — practice only, cycles back`);
-      else if (outcome.status === "mastered") setLastOutcome(outcome.newlyMastered ? `★ ${t} — MASTERED` : `★ ${t} — still mastered`);
-      else if (outcome.status === "fast") setLastOutcome(`✓ ${t} — under 30. Under 10 next time for mastery`);
-      else setLastOutcome(`✓ ${t} — solved. Speed it up on the next pass`);
+    if (correct && !isRetry) {
+      recordActivityToday();
+      setSessionSolved((n) => n + 1);
     }
-
-    // Correct / hint / retry auto-advance; a miss waits for the overlay's Next.
+    if (outcome.unlockedBlock || outcome.setComplete) {
+      setOpened(outcome.unlockedBlock);
+      return; // a milestone waits for the player
+    }
     if (correct || usedHint) {
       if (advanceTimer.current) clearTimeout(advanceTimer.current);
-      advanceTimer.current = setTimeout(() => advanceRef.current(), 1400);
+      advanceTimer.current = setTimeout(() => advanceRef.current(), outcome.newlyMastered || outcome.wasReview ? 1100 : 1400);
     }
-  }, [store, set, puzzle, currentIndex, startedAt]);
+  }, [current, puzzle, puzzleSet, startedAt, latest]);
 
   const handleRetry = useCallback(() => {
     if (advanceTimer.current) clearTimeout(advanceTimer.current);
-    retryRef.current = true;
     setStartedAt(Date.now());
-    setSolving(true);
-    setLastOutcome(null);
+    setStoppedAt(null);
+    setMessage(null);
   }, []);
 
-  const skipCurrent = useCallback(() => {
-    if (!store || !set) return;
-    skipPuzzle(store, set.id, currentIndex);
-    setStore({ ...store });
-    loadPuzzle(nextIndex(set, (currentIndex + 1) % set.puzzles.length));
-  }, [store, set, currentIndex, loadPuzzle]);
+  const study = useCallback(() => {
+    // The panel shows the answer, so an open attempt counts as a miss.
+    if (!scoredRef.current) handleResult(false);
+    if (advanceTimer.current) clearTimeout(advanceTimer.current);
+    setStudying(true);
+  }, [handleResult]);
 
-  const handleImportFile = useCallback((file: File) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (!store) return;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(String(reader.result));
-      } catch {
-        setImportMsg({ ok: false, text: "That file isn't valid JSON." });
-        return;
-      }
-      const label = file.name.replace(/\.json$/i, "").replace(/[_-]+/g, " ").trim();
-      const res = importOwnPuzzles(store, parsed, { label: label || undefined });
-      setStore({ ...store });
-      if (!res.set) {
-        setImportMsg({ ok: false, text: res.errors[0] ?? "Nothing importable in that file." });
-        return;
-      }
-      setImportMsg({
-        ok: true,
-        text: `Imported ${res.imported} puzzle${res.imported === 1 ? "" : "s"}${res.skipped ? ` (${res.skipped} skipped)` : ""}.`,
-      });
-      setSelectedId(res.set.id);
-      loadPuzzle(nextIndex(res.set));
-    };
-    reader.readAsText(file);
-  }, [store, loadPuzzle]);
+  const closeStudy = useCallback(() => setStudying(false), []);
+
+  const skip = useCallback(() => {
+    if (!current) return;
+    if (scoredRef.current) { advance(); return; }
+    const s = latest();
+    skipPuzzle(s, current.setId, current.index);
+    setStore(s);
+    serveNext(s, selectedId);
+  }, [current, latest, advance, serveNext, selectedId]);
+
+  // ── Set actions ──
+  const selectSet = useCallback((id: string) => {
+    setSelectedId(id);
+    setCurrent(null);
+    setShownBlock(null);
+    setNotice(null);
+    setScreen("start");
+  }, []);
 
   const startNextSet = useCallback(async (kind: SetKind) => {
-    if (!store) return;
-    setGenerating(true);
-    const s = await generateSet(store, kind);
-    setStore({ ...store });
-    setGenerating(false);
-    setSelectedId(s.id);
-    loadPuzzle(nextIndex(s));
-  }, [store, loadPuzzle]);
+    setBusy(true);
+    const s = latest();
+    const made = await generateSet(s, kind);
+    setStore({ ...s });
+    setBusy(false);
+    selectSet(made.id);
+  }, [latest, selectSet]);
 
-  // ── Render ────────────────────────────────────────────────────────────────
+  const changeDifficulty = useCallback(async (delta: number) => {
+    if (!set) return;
+    setBusy(true);
+    const s = latest();
+    const replaced = await shiftDifficulty(s, set.id, delta);
+    setStore({ ...s });
+    setBusy(false);
+    setNotice(replaced
+      ? `Swapped ${plural(replaced, "untried puzzle")} for ${delta < 0 ? "easier" : "harder"} ones.`
+      : "No untried puzzles left to swap.");
+    // The puzzle on the board may have been swapped out from under the clock.
+    if (screen === "training" && !scoredRef.current) serveNext(s, set.id);
+  }, [set, latest, screen, serveNext]);
 
+  const changeRule = useCallback((rule: MasteryRule) => {
+    if (!set) return;
+    const s = latest();
+    setMasteryRule(s, set.id, rule);
+    setStore(s);
+  }, [set, latest]);
+
+  const removeSet = useCallback(() => {
+    if (!set || !window.confirm(`Remove "${setName(set)}" and its progress?`)) return;
+    const s = latest();
+    deleteSet(s, set.id);
+    setStore(s);
+    selectSet((defaultSet(s, "speed") ?? s.sets[0]).id);
+  }, [set, latest, selectSet]);
+
+  const importFile = useCallback(async (file: File) => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await file.text());
+    } catch {
+      setNotice("That file isn't valid JSON.");
+      return;
+    }
+    const s = latest();
+    const label = file.name.replace(/\.json$/i, "").replace(/[_-]+/g, " ").trim();
+    const res = importOwnPuzzles(s, parsed, { label: label || undefined });
+    if (!res.set) {
+      setNotice(res.errors[0] ?? "Nothing importable in that file.");
+      return;
+    }
+    setStore(s);
+    selectSet(res.set.id);
+    setNotice(`Imported ${plural(res.imported, "puzzle")}${res.skipped ? `, skipped ${res.skipped}` : ""}.`);
+  }, [latest, selectSet]);
+
+  // A finished check of the games feeds the current set, but only between
+  // sessions: puzzles never change while one is being solved.
+  const betweenSessions = screen === "start";
+  useEffect(() => {
+    if (!betweenSessions) return;
+    const s = loadStore();
+    const live = defaultSet(s, "speed");
+    const added = live ? addOwnGamePuzzles(s, live.id) : 0;
+    if (added === 0) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setStore(s);
+    setNotice(`Added ${plural(added, "missed chance")} from your latest games.`);
+  }, [betweenSessions, analysis.phase]);
+
+  const due = useMemo(() => (store && set ? dueReviews(store, set.kind).length : 0), [store, set]);
+
+  // ── Render ──
+  if (screen === "preparing" || screen === "building") {
+    return <Preparing state={analysis} building={screen === "building"} onSkip={() => skipAnalysisRef.current()} />;
+  }
   if (!store || !set) {
-    return (
-      <div style={{ maxWidth: "600px", margin: "4rem auto", textAlign: "center", color: "#94a3b8" }}>
-        <div style={{ fontSize: "3rem", color: "#4ade80", marginBottom: "0.75rem" }}>♔</div>
-        <div style={{ fontSize: "1rem", fontWeight: 600, color: "#e2e8f0" }}>
-          {generating ? "Building your first 200…" : "Loading…"}
-        </div>
-        {generating && (
-          <div style={{ fontSize: "0.85rem", marginTop: "0.4rem" }}>
-            Picking puzzles just above your level, weighted toward the tactics you miss in your games.
-          </div>
-        )}
-      </div>
-    );
+    return <div style={{ textAlign: "center", color: "#94a3b8", paddingTop: "4rem" }}>Loading…</div>;
   }
 
-  const speedSets = setsOfKind(store, "speed");
-  const calcSets = setsOfKind(store, "calculation");
-  const ownSets = setsOfKind(store, "own");
-  const sum = summarize(set);
-  const pct = sum.total ? Math.round((sum.mastered / sum.total) * 100) : 0;
-  const complete = sum.mastered === sum.total && sum.total > 0;
   const rule = setRule(set);
-  const legend = rule === "anySolve" ? CALC_LEGEND : SPEED_LEGEND;
-  const today = solvedToday(store);
-  const setTitle = set.kind === "speed"
-    ? `Speed Set ${set.setNumber}`
-    : set.kind === "calculation"
-    ? `Calculation Set ${set.setNumber}`
-    : set.label ?? `My Games ${set.setNumber}`;
-  const accentFor = (k: SetKind) => k === "calculation" ? "#a78bfa" : k === "own" ? "#f59e0b" : "#4ade80";
+  const sum = summarize(set);
+  const openBlock = unlockedBlocks(set) - 1;
+  const openSum = summarize(set, blockPuzzles(set, openBlock));
+  const upNext = nextUp(store, set);
+  const isReview = current?.mode === "review" && puzzle !== null;
+  const untimed = (puzzleSet ? setRule(puzzleSet) : rule) === "anySolve";
+  const gridBlock = shownBlock ?? (current && current.setId === set.id ? blockOf(current.index) : openBlock);
+  const advice = set.kind === "own" ? null : difficultyAdvice(set);
+  const training = screen === "training";
+  const hasNewerSet = setsOfKind(store, set.kind).some((s) => s.setNumber > set.setNumber);
 
-  const tab = (s: WoodpeckerSet) => {
-    const ss = summarize(s);
-    const done = ss.mastered === ss.total;
-    const active = s.id === set.id;
-    const label = s.kind === "speed" ? `Set ${s.setNumber}`
-      : s.kind === "calculation" ? `Calc ${s.setNumber}`
-      : `⚑ ${s.label ?? `My Games ${s.setNumber}`}`;
-    return (
-      <button
-        key={s.id}
-        onClick={() => selectSet(s.id)}
-        style={{
-          backgroundColor: active ? "#13132b" : "transparent",
-          border: `1px solid ${active ? accentFor(s.kind) : "#2e3a5c"}`,
-          color: active ? "#e2e8f0" : "#94a3b8",
-          borderRadius: "999px",
-          padding: "0.4rem 0.9rem",
-          fontSize: "0.82rem",
-          fontWeight: active ? 700 : 500,
-          cursor: "pointer",
-          whiteSpace: "nowrap",
-          display: "inline-flex",
-          alignItems: "center",
-          gap: "0.4rem",
-        }}
-      >
-        {done && <span style={{ color: "#4ade80" }}>✓</span>}
-        {label}
-        <span style={{ color: "#64748b", fontSize: "0.72rem" }}>{ss.mastered}/{ss.total}</span>
-      </button>
-    );
-  };
+  const milestone = set.completedAt && !upNext ? "set" : opened !== null ? "block" : null;
 
   return (
-    <div style={{ maxWidth: "1280px", margin: "0 auto", display: "flex", flexDirection: "column", gap: "1rem" }}>
+    <div style={{ maxWidth: "1100px", margin: "0 auto", display: "flex", flexDirection: "column", gap: "0.9rem" }}>
+      <style>{`
+        .wp-grid { display: grid; grid-template-columns: repeat(25, 1fr); gap: 4px; }
+        @media (max-width: 760px) { .wp-grid { grid-template-columns: repeat(10, 1fr); gap: 5px; } }
+      `}</style>
 
-      {/* Set tabs */}
-      <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
-        {speedSets.map(tab)}
-        <span style={{ width: "1px", height: "22px", backgroundColor: "#2e3a5c", margin: "0 0.25rem" }} />
-        {calcSets.map(tab)}
-        {ownSets.length > 0 && <span style={{ width: "1px", height: "22px", backgroundColor: "#2e3a5c", margin: "0 0.25rem" }} />}
-        {ownSets.map(tab)}
-        <button
-          onClick={() => fileInputRef.current?.click()}
-          title="Import puzzles built from your own games (.json)"
-          style={{
-            backgroundColor: "transparent", border: "1px dashed #f59e0b", color: "#f59e0b",
-            borderRadius: "999px", padding: "0.4rem 0.9rem", fontSize: "0.8rem",
-            fontWeight: 600, cursor: "pointer", whiteSpace: "nowrap",
-          }}
-        >
-          + Import my games
-        </button>
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="application/json,.json"
-          style={{ display: "none" }}
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) handleImportFile(f);
-            e.target.value = "";
-          }}
-        />
-      </div>
-
-      {importMsg && (
-        <div style={{
-          color: importMsg.ok ? "#4ade80" : "#fca5a5",
-          backgroundColor: importMsg.ok ? "#0a1f12" : "#1f0a0a",
-          border: `1px solid ${importMsg.ok ? "#1a4a2a" : "#4a1a1a"}`,
-          borderRadius: "10px", padding: "0.6rem 1rem", fontSize: "0.85rem",
-          display: "flex", justifyContent: "space-between", alignItems: "center", gap: "1rem",
-        }}>
-          <span>{importMsg.text}</span>
-          <button onClick={() => setImportMsg(null)} style={{ background: "none", border: "none", color: "#475569", cursor: "pointer", fontSize: "1rem" }}>✕</button>
+      {saveFailed && (
+        <div role="alert" style={{ backgroundColor: "#2a1215", border: "1px solid #ef4444", borderRadius: "10px", padding: "0.8rem 1rem", color: "#fecaca", fontSize: "0.92rem", lineHeight: 1.5 }}>
+          Your progress isn&apos;t being saved: this browser&apos;s storage is full or blocked. Keep this tab open and{" "}
+          <a href="/app/settings#backup" target="_blank" style={{ color: "#ffffff" }}>free up space or download a backup</a>.
         </div>
       )}
 
-      {/* Tracker card */}
-      <div style={{ backgroundColor: "#13132b", border: "1px solid #2e3a5c", borderRadius: "12px", padding: "1.1rem 1.25rem" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.6rem" }}>
-          <div>
-            <span style={{ color: "#e2e8f0", fontWeight: 800, fontSize: "1.05rem" }}>{setTitle}</span>
-            <span style={{ color: "#64748b", fontSize: "0.8rem", marginLeft: "0.6rem" }}>
-              {set.ratingFloor}–{set.ratingCeiling}
-              {rule === "under10s" ? " · master each in under 10s" : " · solve at your own pace"}
-            </span>
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
-            {/* Mastery rule is a training-method choice — let it be changed per set */}
-            <div style={{ display: "inline-flex", border: "1px solid #2e3a5c", borderRadius: "999px", overflow: "hidden" }}>
-              {(["under10s", "anySolve"] as MasteryRule[]).map((r) => (
-                <button
-                  key={r}
-                  onClick={() => { setMasteryRule(store, set.id, r); setStore({ ...store }); }}
-                  style={{
-                    backgroundColor: rule === r ? "#1e293b" : "transparent",
-                    color: rule === r ? "#e2e8f0" : "#64748b",
-                    border: "none", padding: "0.25rem 0.65rem",
-                    fontSize: "0.72rem", fontWeight: rule === r ? 700 : 500, cursor: "pointer",
-                  }}
-                >
-                  {r === "under10s" ? "under 10s" : "any solve"}
-                </button>
-              ))}
-            </div>
-            <span style={{ color: "#94a3b8", fontSize: "0.8rem" }}>
-              Today: <strong style={{ color: "#e2e8f0" }}>{today}</strong> solved
-            </span>
-            {set.kind === "own" && (
-              <button
-                onClick={() => {
-                  if (!window.confirm(`Remove "${setTitle}" and its progress?`)) return;
-                  deleteSet(store, set.id);
-                  const next = defaultSet(store, "speed") ?? store.sets[0];
-                  setStore({ ...store });
-                  if (next) { setSelectedId(next.id); loadPuzzle(nextIndex(next)); }
-                }}
-                title="Remove this imported set"
-                style={{ background: "none", border: "none", color: "#475569", cursor: "pointer", fontSize: "0.9rem" }}
-              >
-                🗑
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Progress */}
-        <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.85rem" }}>
-          <div style={{ flex: 1, height: "8px", backgroundColor: "#0f0f1a", borderRadius: "999px", overflow: "hidden", border: "1px solid #1e2a3a" }}>
-            <div style={{ height: "100%", width: `${pct}%`, backgroundColor: "#4ade80", transition: "width 0.4s" }} />
-          </div>
-          <span style={{ color: "#4ade80", fontWeight: 800, fontSize: "0.95rem", whiteSpace: "nowrap" }}>
-            {sum.mastered}/{sum.total} <span style={{ color: "#64748b", fontWeight: 500, fontSize: "0.8rem" }}>mastered</span>
-          </span>
-        </div>
-
-        <TrackerGrid set={set} currentIndex={currentIndex} onPick={loadPuzzle} />
-
-        {/* Legend */}
-        <div style={{ display: "flex", gap: "0.9rem", flexWrap: "wrap", marginTop: "0.75rem", fontSize: "0.72rem", color: "#94a3b8" }}>
-          {legend.map((st) => {
-            const count = st === "new" ? sum.fresh : st === "missed" ? sum.missed : st === "slow" ? sum.slow : st === "fast" ? sum.fast : sum.mastered;
-            return (
-              <span key={st} style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem" }}>
-                <span style={{ width: "10px", height: "10px", borderRadius: "2px", backgroundColor: STATUS_STYLE[st].bg, border: `1px solid ${STATUS_STYLE[st].fg}40`, display: "inline-block" }} />
-                {STATUS_STYLE[st].label} <strong style={{ color: "#e2e8f0" }}>{count}</strong>
-              </span>
-            );
-          })}
-          {set.puzzles.some((p) => p.source === "own-game") && (
-            <span style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem" }}>
-              <span style={{ width: "10px", height: "10px", borderRadius: "2px", border: "1px solid #f59e0b", display: "inline-block" }} />
-              From your games
-            </span>
-          )}
-        </div>
-      </div>
-
-      {/* Set complete */}
-      {complete && (
-        <div style={{ backgroundColor: "#0d2218", border: "1px solid #4ade80", borderRadius: "12px", padding: "1.5rem", textAlign: "center" }}>
-          <div style={{ fontSize: "2rem", marginBottom: "0.4rem" }}>🏆</div>
-          <div style={{ color: "#4ade80", fontWeight: 800, fontSize: "1.2rem" }}>
-            {set.kind === "speed" ? `Set ${set.setNumber} complete — all 200 under 10 seconds` : `Calculation Set ${set.setNumber} complete`}
-          </div>
-          <div style={{ color: "#94a3b8", fontSize: "0.85rem", margin: "0.4rem 0 1rem" }}>
-            This set is saved. Click any square above to practice it anytime.
-          </div>
-          {!setsOfKind(store, set.kind).some((s) => s.setNumber > set.setNumber) && (
-            <button
-              onClick={() => startNextSet(set.kind)}
-              disabled={generating}
-              style={{ backgroundColor: "#4ade80", color: "#0f0f1a", border: "none", borderRadius: "10px", padding: "0.8rem 1.75rem", fontWeight: 800, fontSize: "0.95rem", cursor: "pointer" }}
-            >
-              {generating ? "Building…" : set.kind === "speed" ? `Start Set ${set.setNumber + 1} (harder) →` : `Start Calculation Set ${set.setNumber + 1} →`}
+      {/* ── Start of a session ── */}
+      {!training && !milestone && (
+        <div style={{ ...CARD, padding: "1.4rem 1.3rem" }}>
+          <h1 style={{ color: "#e2e8f0", fontSize: "1.45rem", fontWeight: 800, margin: "0 0 0.35rem", lineHeight: 1.25 }}>
+            {due > 0 ? `${plural(due, "review")} due` : upNext ? `${setName(set)}, block ${openBlock + 1}` : "Nothing due right now"}
+          </h1>
+          <p style={{ color: "#94a3b8", margin: "0 0 1rem", lineHeight: 1.55 }}>
+            {due > 0 && upNext
+              ? `Puzzles you mastered, back to check they stuck. Then block ${openBlock + 1}: ${openSum.total - openSum.mastered} of ${openSum.total} left to master.`
+              : upNext
+              ? `${openSum.total - openSum.mastered} of ${openSum.total} left to master. ${rule === "under10s" ? "Solve each one in under 10 seconds." : "Take as long as you need."}`
+              : "Everything here is mastered or waiting for its next review."}
+          </p>
+          {upNext && (
+            <button style={PRIMARY} onClick={() => { setScreen("training"); setSessionSolved(0); show(upNext); }}>
+              {due > 0 ? "Start reviews" : openSum.fresh === openSum.total ? "Start training" : "Continue training"}
             </button>
           )}
         </div>
       )}
 
-      {/* Puzzle */}
-      {puzzle && (
-        <div style={{ backgroundColor: "#13132b", border: "1px solid #2e3a5c", borderRadius: "12px", padding: "1rem 0 1.25rem" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem", padding: "0 1.25rem 0.75rem" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
-              <span style={{ color: "#e2e8f0", fontWeight: 800, fontSize: "1rem" }}>#{currentIndex + 1}</span>
-              <span style={{ color: "#94a3b8", fontSize: "0.82rem" }}>{puzzle.rating} · {themeLabel(puzzle.theme)}</span>
-              {puzzle.source === "own-game" && (
-                <span style={{ color: "#f59e0b", fontSize: "0.7rem", border: "1px solid #f59e0b", borderRadius: "999px", padding: "0.1rem 0.5rem", fontWeight: 700 }}>
-                  FROM YOUR GAME
-                  {puzzle.meta?.timeClass ? ` · ${puzzle.meta.timeClass}` : ""}
-                  {puzzle.meta?.moveNo ? ` · move ${puzzle.meta.moveNo}` : ""}
-                </span>
-              )}
-              {puzzle.bestTimeMs !== null && (
-                <span style={{ color: "#64748b", fontSize: "0.78rem" }}>best {fmtTime(puzzle.bestTimeMs)}</span>
-              )}
-              {lastOutcome && (
-                <span style={{ color: lastOutcome.startsWith("★") ? "#4ade80" : lastOutcome.startsWith("✗") ? "#fca5a5" : "#93c5fd", fontSize: "0.82rem", fontWeight: 600 }}>
-                  {lastOutcome}
-                </span>
-              )}
+      {/* ── Milestones ── */}
+      {milestone && (
+        <div style={{ ...CARD, backgroundColor: "#0d2218", borderColor: "#4ade80", padding: "1.4rem 1.3rem" }}>
+          <h1 style={{ color: "#4ade80", fontSize: "1.45rem", fontWeight: 800, margin: "0 0 0.35rem" }}>
+            {milestone === "set" ? `${setName(set)} complete` : `Block ${(opened ?? 1) - 1} mastered`}
+          </h1>
+          <p style={{ color: "#cbd5e1", margin: "0 0 1rem", lineHeight: 1.55 }}>
+            {milestone === "set"
+              ? `All ${sum.total} mastered. Their reviews keep coming back on schedule.`
+              : `Block ${opened} is open: 50 new puzzles. The last 50 come back for review from tomorrow.`}
+          </p>
+          {milestone === "block" ? (
+            <button style={PRIMARY} onClick={() => { setScreen("training"); advance(); }}>Start block {opened}</button>
+          ) : !hasNewerSet && set.kind !== "own" ? (
+            <button style={PRIMARY} disabled={busy} onClick={() => startNextSet(set.kind)}>
+              {busy ? "Building…" : `Build ${set.kind === "speed" ? "Set" : "Calculation"} ${set.setNumber + 1}`}
+            </button>
+          ) : null}
+        </div>
+      )}
+
+      {/* ── Board ── */}
+      {training && !milestone && !puzzle && (
+        <div style={{ ...CARD, padding: "1.4rem 1.3rem" }}>
+          <h1 style={{ color: "#e2e8f0", fontSize: "1.3rem", fontWeight: 800, margin: "0 0 0.35rem" }}>Done for now</h1>
+          <p style={{ color: "#94a3b8", margin: 0 }}>Everything here is mastered or waiting for its next review.</p>
+        </div>
+      )}
+
+      {training && !milestone && puzzle && puzzleSet && current && (
+        <div style={{ ...CARD, padding: "0.8rem 0 1rem" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.6rem", padding: "0 0.9rem 0.6rem" }}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ color: isReview ? "#fbbf24" : "#e2e8f0", fontWeight: 800, fontSize: "0.98rem" }}>
+                {isReview ? `Review · ${due} left` : `Block ${blockOf(current.index) + 1} · #${current.index + 1}`}
+              </div>
+              <div aria-live="polite" style={{ fontSize: "0.86rem", fontWeight: message ? 600 : 400, lineHeight: 1.4, color: message ? (message.good ? "#4ade80" : "#fca5a5") : "#94a3b8" }}>
+                {message?.text ?? (isReview
+                  ? `Check ${(puzzle.reviewStage ?? 0) + 1} of ${REVIEW_DAYS.length}`
+                  : `${openSum.mastered} of ${openSum.total} mastered`)}
+              </div>
             </div>
-            <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
-              <Stopwatch startedAt={startedAt} running={solving} kind={set.kind} />
+            <div style={{ display: "flex", alignItems: "center", gap: "0.7rem", flexShrink: 0 }}>
+              <Stopwatch key={`${serve}_${startedAt}`} startedAt={startedAt} stoppedAt={stoppedAt} untimed={untimed} />
               <button
-                onClick={skipCurrent}
-                title={solving ? "Skip without attempting" : "Next puzzle"}
-                style={{ backgroundColor: solving ? "transparent" : "#4ade80", border: "1px solid #2e3a5c", color: solving ? "#94a3b8" : "#0f0f1a", borderRadius: "8px", padding: "0.35rem 0.7rem", fontSize: "0.78rem", fontWeight: solving ? 500 : 700, cursor: "pointer" }}
+                onClick={skip}
+                style={stoppedAt !== null ? { ...PRIMARY, padding: "0.55rem 1rem", fontSize: "0.9rem" } : { ...QUIET, padding: "0.55rem 0.9rem" }}
               >
-                {solving ? "Skip →" : "Next →"}
+                {stoppedAt !== null ? "Next" : "Skip"}
               </button>
             </div>
           </div>
 
           <TacticBoard
-            key={`wp_${set.id}_${currentIndex}_${boardKey}`}
+            key={`${current.setId}_${puzzle.id}_${serve}`}
             puzzleData={{ fen: puzzle.fen, solution: puzzle.solution, rating: puzzle.rating, theme: puzzle.theme }}
+            ratingLabel={puzzle.source === "own-game" ? "From your game" : undefined}
             onResult={handleResult}
             onAdvance={() => advanceRef.current()}
             onRetry={handleRetry}
             onCctUnlocked={() => setStartedAt(Date.now())}
-            showAnalysis={showAnalysis}
-            onAnalyzeClick={() => {
-              // Looking at the engine before solving is a miss — be honest.
-              if (solving) handleResult(false);
-              setShowAnalysis((v) => !v);
-            }}
+            showAnalysis={studying}
+            onAnalyzeClick={study}
+            quiet
           />
 
-          {/* What really happened in the game — only after the attempt resolves,
-              so the "best" move is never a spoiler. */}
-          {!solving && puzzle.meta && (puzzle.meta.youPlayed || puzzle.meta.best) && (
-            <div style={{ padding: "0.75rem 1.25rem 0" }}>
-              <div style={{
-                backgroundColor: "#1a1200", border: "1px solid #78350f",
-                borderRadius: "10px", padding: "0.75rem 1rem",
-                display: "flex", flexWrap: "wrap", alignItems: "center", gap: "0.5rem 1.25rem",
-                fontSize: "0.82rem",
-              }}>
-                <span style={{ color: "#f59e0b", fontWeight: 800, fontSize: "0.7rem", letterSpacing: "0.07em", textTransform: "uppercase" }}>
-                  In your game
-                </span>
-                {puzzle.meta.youPlayed && (
-                  <span style={{ color: "#94a3b8" }}>
-                    You played <strong style={{ color: "#fca5a5" }}>{puzzle.meta.youPlayed}</strong>
-                  </span>
-                )}
-                {puzzle.meta.best && (
-                  <span style={{ color: "#94a3b8" }}>
-                    Best was <strong style={{ color: "#4ade80" }}>{puzzle.meta.best}</strong>
-                  </span>
-                )}
-                {typeof puzzle.meta.drop === "number" && (
-                  <span style={{ color: "#94a3b8" }}>
-                    Cost <strong style={{ color: "#f59e0b" }}>{puzzle.meta.drop.toFixed(1)}%</strong>
-                  </span>
-                )}
-                {puzzle.meta.refutation && (
-                  <span style={{ color: "#64748b", fontFamily: "monospace", fontSize: "0.78rem" }}>
-                    {puzzle.meta.refutation}
-                  </span>
-                )}
-                {puzzle.meta.gameUrl && (
-                  <a
-                    href={puzzle.meta.gameUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    style={{ color: "#60a5fa", textDecoration: "none", marginLeft: "auto", whiteSpace: "nowrap" }}
-                  >
-                    View game →
-                  </a>
-                )}
-              </div>
-            </div>
-          )}
-
-          {showAnalysis && (
-            <div style={{ padding: "0.75rem 1.25rem 0" }}>
-              <StockfishAnalysis
-                fen={puzzle.fen}
-                orientation={puzzle.fen.includes(" b ") ? "black" : "white"}
-                onClose={() => setShowAnalysis(false)}
-              />
+          {/* Only once the attempt is over: naming the theme or best move is a spoiler. */}
+          {stoppedAt !== null && (
+            <div style={{ padding: "0.8rem 0.9rem 0", color: "#94a3b8", fontSize: "0.88rem", display: "flex", flexWrap: "wrap", gap: "0.3rem 1rem" }}>
+              <span>Theme: <strong style={{ color: "#e2e8f0" }}>{themeLabel(puzzle.theme)}</strong></span>
+              {puzzle.meta?.youPlayed && <span>In your game you played <strong style={{ color: "#fca5a5" }}>{puzzle.meta.youPlayed}</strong></span>}
+              {puzzle.meta?.best && <span>Best was <strong style={{ color: "#4ade80" }}>{puzzle.meta.best}</strong></span>}
+              {puzzle.meta?.gameUrl && (
+                <a href={puzzle.meta.gameUrl} target="_blank" rel="noreferrer" style={{ color: "#93c5fd" }}>Open the game</a>
+              )}
             </div>
           )}
         </div>
       )}
+
+      {studying && puzzle && (
+        <StockfishAnalysis
+          key={serve}
+          fen={puzzle.fen}
+          orientation={puzzle.fen.includes(" b ") ? "black" : "white"}
+          solution={puzzle.solution}
+          tried={tried}
+          onClose={closeStudy}
+        />
+      )}
+
+      {/* ── Progress through the set ── */}
+      <div style={CARD}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "0.6rem", flexWrap: "wrap", marginBottom: "0.55rem" }}>
+          <span style={{ color: "#e2e8f0", fontWeight: 800 }}>
+            {setName(set)}
+            <span style={{ color: "#94a3b8", fontWeight: 400, fontSize: "0.85rem", marginLeft: "0.5rem" }}>
+              {set.kind === "own" ? "from your games" : `rated ${set.ratingFloor}–${set.ratingCeiling}`}
+            </span>
+          </span>
+          <span style={{ color: "#94a3b8", fontSize: "0.88rem", fontVariantNumeric: "tabular-nums" }}>
+            <strong style={{ color: "#4ade80" }}>{sum.mastered}</strong> of {sum.total} mastered · {solvedToday(store)} of {dailyGoal} solved today
+            {training && sessionSolved > 0 ? ` · ${sessionSolved} this session` : ""}
+          </span>
+        </div>
+        <Bar value={sum.mastered} max={sum.total} />
+        <div style={{ margin: "0.9rem 0 0.8rem" }}>
+          <BlockTabs set={set} shown={gridBlock} onShow={setShownBlock} />
+        </div>
+        <BlockGrid
+          set={set}
+          block={gridBlock}
+          currentIndex={training && current?.setId === set.id ? current.index : -1}
+          onPick={(i) => {
+            setScreen("training");
+            show({ setId: set.id, index: i, mode: isDue(set.puzzles[i]) ? "review" : "practice" });
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }}
+        />
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem 0.9rem", marginTop: "0.75rem", color: "#94a3b8", fontSize: "0.78rem" }}>
+          {(Object.keys(STATUS) as PuzzleStatus[])
+            .filter((k) => rule === "under10s" || (k !== "slow" && k !== "fast"))
+            .map((k) => (
+              <span key={k} style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem" }}>
+                <span style={{ width: "11px", height: "11px", borderRadius: "3px", backgroundColor: STATUS[k].bg }} />
+                {STATUS[k].label}
+              </span>
+            ))}
+          {set.puzzles.some((p) => p.source === "own-game") && (
+            <span style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem" }}>
+              <span style={{ width: "11px", height: "11px", borderRadius: "3px", border: "1px solid #f59e0b" }} />
+              From your games
+            </span>
+          )}
+        </div>
+
+        {set.kind !== "own" && sum.fresh > 0 && (
+          <div style={{
+            marginTop: "0.9rem", paddingTop: "0.8rem", borderTop: "1px solid #1e2a3a",
+            display: "flex", flexWrap: "wrap", alignItems: "center", gap: "0.6rem", color: "#94a3b8", fontSize: "0.86rem",
+          }}>
+            <span style={{ flex: "1 1 220px", color: advice ? "#fbbf24" : "#94a3b8" }}>
+              {advice === "easier" ? "You're missing more than half on the first try. Easier puzzles would build speed faster."
+                : advice === "harder" ? "You're solving nearly all of these on the first try. Time for harder ones?"
+                : "Wrong difficulty? This swaps puzzles you haven't tried yet."}
+            </span>
+            <button disabled={busy} style={QUIET} onClick={() => changeDifficulty(-100)}>Easier</button>
+            <button disabled={busy} style={QUIET} onClick={() => changeDifficulty(100)}>Harder</button>
+          </div>
+        )}
+        {notice && <div role="status" style={{ marginTop: "0.6rem", color: "#93c5fd", fontSize: "0.86rem" }}>{notice}</div>}
+      </div>
+
+      {/* ── Other sets ── */}
+      <details style={CARD}>
+        <summary style={{ color: "#e2e8f0", fontWeight: 700, cursor: "pointer" }}>All sets</summary>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginTop: "0.8rem" }}>
+          {(["speed", "calculation", "own"] as SetKind[]).flatMap((k) => setsOfKind(store, k)).map((s) => {
+            const t = summarize(s);
+            return (
+              <button
+                key={s.id}
+                onClick={() => selectSet(s.id)}
+                aria-pressed={s.id === set.id}
+                style={{ ...QUIET, borderColor: s.id === set.id ? "#4ade80" : "#3a4a6a", color: "#e2e8f0" }}
+              >
+                {setName(s)} <span style={{ color: "#94a3b8", fontWeight: 400 }}>{t.mastered}/{t.total}</span>
+              </button>
+            );
+          })}
+        </div>
+        <p style={{ color: "#94a3b8", fontSize: "0.85rem", lineHeight: 1.5, margin: "0.8rem 0" }}>
+          Calculation sets are much harder puzzles with no time limit.
+        </p>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "center" }}>
+          <button style={QUIET} onClick={() => fileRef.current?.click()}>Import puzzles from a file</button>
+          <button style={QUIET} onClick={() => changeRule(rule === "under10s" ? "anySolve" : "under10s")}>
+            {rule === "under10s" ? `${setName(set)}: remove the time limit` : `${setName(set)}: require under 10 seconds`}
+          </button>
+          {set.kind === "own" && <button style={{ ...QUIET, color: "#fca5a5" }} onClick={removeSet}>Remove {setName(set)}</button>}
+        </div>
+        <input
+          ref={fileRef}
+          type="file"
+          accept="application/json,.json"
+          hidden
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) void importFile(f);
+            e.target.value = "";
+          }}
+        />
+      </details>
     </div>
   );
 }

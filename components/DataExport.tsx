@@ -8,30 +8,7 @@ import {
   getTotalAttempts,
   getPersonalPuzzles,
 } from "@/lib/storage";
-
-// Full-state backup format. Version lets us migrate the shape later if needed.
-interface FullBackup {
-  format: "ctt-full-backup";
-  version: 1;
-  exportedAt: string;
-  keys: Record<string, string>;
-}
-
-function buildFullBackup(): FullBackup {
-  const keys: Record<string, string> = {};
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
-    if (!key) continue;
-    const value = localStorage.getItem(key);
-    if (value !== null) keys[key] = value;
-  }
-  return {
-    format: "ctt-full-backup",
-    version: 1,
-    exportedAt: new Date().toISOString(),
-    keys,
-  };
-}
+import { buildFullBackup, parseBackup, restoreBackup } from "@/lib/backup";
 
 export default function DataExport() {
   const [csvDownloaded, setCsvDownloaded] = useState(false);
@@ -60,9 +37,8 @@ export default function DataExport() {
   }
 
   function handleFullBackup() {
-    const backup = buildFullBackup();
     const date = new Date().toISOString().slice(0, 10);
-    downloadFile(`chess-trainer-backup-${date}.json`, JSON.stringify(backup, null, 2), "application/json");
+    downloadFile(`chess-trainer-backup-${date}.json`, buildFullBackup(), "application/json");
     setBackupDownloaded(true);
     setTimeout(() => setBackupDownloaded(false), 2000);
   }
@@ -70,34 +46,22 @@ export default function DataExport() {
   function handleRestoreFile(file: File) {
     const reader = new FileReader();
     reader.onload = () => {
-      try {
-        const parsed = JSON.parse(String(reader.result)) as FullBackup;
-        if (parsed?.format !== "ctt-full-backup" || !parsed.keys || typeof parsed.keys !== "object") {
-          setRestoreStatus({ ok: false, message: "Not a valid backup file (expected a Full Backup .json)." });
-          return;
-        }
-        const keyCount = Object.keys(parsed.keys).length;
-        const confirmed = window.confirm(
-          `Restore backup from ${parsed.exportedAt?.slice(0, 10) ?? "unknown date"}?\n\n` +
-          `This will REPLACE your current training data with ${keyCount} stored entries, then reload the app.`
-        );
-        if (!confirmed) return;
-        // Replace, not merge: clear existing state first so keys created
-        // after the backup was taken don't survive and mix generations.
-        localStorage.clear();
-        let failed = 0;
-        for (const [key, value] of Object.entries(parsed.keys)) {
-          try { localStorage.setItem(key, value); } catch { failed++; }
-        }
-        if (failed > 0) {
-          setRestoreStatus({ ok: false, message: `Restore incomplete: ${failed}/${keyCount} entries failed to write (storage quota?). Reloading anyway…` });
-        } else {
-          setRestoreStatus({ ok: true, message: `Restored ${keyCount} entries. Reloading…` });
-        }
-        setTimeout(() => window.location.reload(), failed > 0 ? 2500 : 800);
-      } catch {
-        setRestoreStatus({ ok: false, message: "Could not read that file as JSON." });
+      const backup = parseBackup(String(reader.result));
+      if (!backup) {
+        setRestoreStatus({ ok: false, message: "Not a valid backup file (expected a Full Backup .json)." });
+        return;
       }
+      const confirmed = window.confirm(
+        `Restore backup from ${backup.exportedAt?.slice(0, 10) ?? "unknown date"}?\n\n` +
+        "This will REPLACE the training data in this browser, then reload the app."
+      );
+      if (!confirmed) return;
+      if (!restoreBackup(backup)) {
+        setRestoreStatus({ ok: false, message: "The backup doesn't fit in this browser's storage. Nothing was changed." });
+        return;
+      }
+      setRestoreStatus({ ok: true, message: "Restored. Reloading…" });
+      setTimeout(() => window.location.reload(), 800);
     };
     reader.readAsText(file);
   }
@@ -128,7 +92,7 @@ export default function DataExport() {
   });
 
   return (
-    <div style={{ backgroundColor: "#1a1a2e", border: "1px solid #2e3a5c", borderRadius: "12px", padding: "1.5rem", marginBottom: "1.5rem" }}>
+    <div id="backup" style={{ backgroundColor: "#1a1a2e", border: "1px solid #2e3a5c", borderRadius: "12px", padding: "1.5rem", marginBottom: "1.5rem" }}>
       <h2 style={{ color: "#e2e8f0", fontSize: "1.2rem", fontWeight: "bold", margin: "0 0 0.5rem" }}>
         💾 Backup &amp; Data Export
       </h2>

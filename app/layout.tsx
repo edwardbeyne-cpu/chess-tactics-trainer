@@ -9,9 +9,9 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: "ChessTrainer — Eddy's Tactics Training",
+  title: "ChessTrainer",
   description:
-    "Personal chess tactics training — spaced repetition built around my games and my weaknesses.",
+    "Chess tactics training with spaced repetition, built from your own games.",
   manifest: "/manifest.json",
   appleWebApp: {
     capable: true,

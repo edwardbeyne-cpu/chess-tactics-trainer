@@ -80,7 +80,8 @@ export function buildPuzzleFromVerifiedMiss(
   index: number
 ): GeneratedCustomPuzzle | null {
   if (!miss.bestLine || miss.bestLine.length === 0) return null;
-  const moves = pvToSolution(miss.bestLine, MAX_PV_MOVES);
+  // Already trimmed to forced moves by the game scan; only enforce odd length.
+  const moves = pvToSolution(miss.bestLine, miss.bestLine.length);
   if (moves.length === 0) return null;
   return {
     id: `custom-${index}-${miss.moveNumber ?? 0}-${moves[0]}`,

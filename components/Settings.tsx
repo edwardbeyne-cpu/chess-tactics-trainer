@@ -18,6 +18,9 @@ import {
 } from "@/lib/storage";
 import BoardThemeSettings from "./BoardThemeSettings";
 import DataExport from "./DataExport";
+import Link from "next/link";
+import { disconnectProfile, getUsername } from "@/lib/profile";
+import { loadPuzzleSettings, savePuzzleSettings } from "./PuzzleSettingsModal";
 
 // TODO Sprint 4: run Stockfish on each position to identify tactical moments
 
@@ -450,43 +453,93 @@ function RatingTrackingSection() {
   );
 }
 
-// ── Aggregate Data Opt-In (Sprint 8) ──────────────────────────────────────
+// ── Account ────────────────────────────────────────────────────────────────
 
-function AggregateDataSettings({
-  settings,
-  onSave,
-}: {
-  settings: import("@/lib/storage").UserSettings;
-  onSave: (s: import("@/lib/storage").UserSettings) => void;
-}) {
-  const enabled = settings.contributeAnonymousData ?? false;
+function AccountSection() {
+  const [username] = useState(getUsername);
 
-  function handleToggle(val: boolean) {
-    const updated = { ...settings, contributeAnonymousData: val };
-    onSave(updated);
+  function switchAccount() {
+    const sure = window.confirm(
+      "Use a different Chess.com account?\n\n" +
+      "This clears the puzzles and progress saved in this browser. Download a backup first if you want to keep them."
+    );
+    if (!sure) return;
+    disconnectProfile();
+    window.location.href = "/app/training";
   }
 
   return (
+    <div style={{ backgroundColor: "#1a1a2e", border: "1px solid #2e3a5c", borderRadius: "12px", padding: "1.25rem 1.5rem", marginBottom: "1.5rem", display: "flex", flexWrap: "wrap", gap: "0.75rem", justifyContent: "space-between", alignItems: "center" }}>
+      <div>
+        <div style={{ color: "#94a3b8", fontSize: "0.85rem" }}>Chess.com account</div>
+        <div style={{ color: "#e2e8f0", fontWeight: "bold", fontSize: "1.1rem" }}>{username ?? "Not connected"}</div>
+      </div>
+      <button
+        onClick={switchAccount}
+        style={{ backgroundColor: "transparent", color: "#cbd5e1", border: "1px solid #3a4a6a", borderRadius: "8px", padding: "0.55rem 1rem", fontSize: "0.88rem", fontWeight: 600, cursor: "pointer" }}
+      >
+        Switch account
+      </button>
+    </div>
+  );
+}
+
+// ── Board aids ─────────────────────────────────────────────────────────────
+
+function BoardAidsSection() {
+  const [settings, setSettings] = useState(loadPuzzleSettings);
+  const aids: Array<{ key: "showScaffolding" | "candidateMoveGate"; label: string; desc: string }> = [
+    { key: "showScaffolding", label: "Show attack and defence lines", desc: "Draws arrows between pieces that attack or protect each other." },
+    { key: "candidateMoveGate", label: "Mark two candidate moves first", desc: `Right-click two squares before you can move, on puzzles rated ${settings.candidateMinRating} and up. Needs a mouse.` },
+  ];
+  return (
     <div style={{ backgroundColor: "#1a1a2e", border: "1px solid #2e3a5c", borderRadius: "12px", padding: "1.25rem 1.5rem", marginBottom: "1.5rem" }}>
-      <div style={{ color: "#e2e8f0", fontWeight: "bold", fontSize: "1rem", marginBottom: "0.5rem" }}>
-        📊 Anonymized Usage Data
-      </div>
-      <p style={{ color: "#94a3b8", fontSize: "0.85rem", lineHeight: 1.6, marginBottom: "0.85rem" }}>
-        Help improve percentile rankings for everyone. When enabled, anonymous solve rate and
-        speed data is stored locally for future Supabase sync. No account data, no PII,
-        no puzzle IDs — only aggregate statistics.
-      </p>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-        <span style={{ color: "#64748b", fontSize: "0.85rem" }}>
-          Contribute anonymous data
-        </span>
-        <Toggle enabled={enabled} onChange={handleToggle} />
-      </div>
-      {enabled && (
-        <div style={{ marginTop: "0.75rem", color: "#4ade80", fontSize: "0.78rem" }}>
-          ✓ Contributing — data stored in localStorage under <code style={{ backgroundColor: "#0d1621", padding: "0.1rem 0.3rem", borderRadius: "3px" }}>ctt_aggregate_contribution</code>
+      <div style={{ color: "#e2e8f0", fontWeight: "bold", fontSize: "1rem", marginBottom: "0.75rem" }}>Board aids</div>
+      {aids.map((a) => (
+        <div key={a.key} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "1rem", padding: "0.5rem 0" }}>
+          <div>
+            <div style={{ color: "#e2e8f0", fontSize: "0.92rem" }}>{a.label}</div>
+            <div style={{ color: "#94a3b8", fontSize: "0.82rem", lineHeight: 1.45 }}>{a.desc}</div>
+          </div>
+          <Toggle
+            enabled={settings[a.key]}
+            onChange={(v) => {
+              const next = { ...loadPuzzleSettings(), [a.key]: v };
+              savePuzzleSettings(next);
+              setSettings(next);
+            }}
+          />
         </div>
-      )}
+      ))}
+    </div>
+  );
+}
+
+// ── Extra tools ────────────────────────────────────────────────────────────
+
+const EXTRA_TOOLS = [
+  { href: "/app/threat-detection", label: "Threat Detection" },
+  { href: "/app/patterns", label: "Drill Tactics" },
+  { href: "/app/custom-puzzles", label: "Custom Puzzles" },
+  { href: "/app/tools", label: "Calculation and blunder drills" },
+  { href: "/app/cct-trainer", label: "CCT Trainer" },
+  { href: "/app/dashboard", label: "Old dashboard" },
+];
+
+function ExtraToolsSection() {
+  return (
+    <div style={{ backgroundColor: "#1a1a2e", border: "1px solid #2e3a5c", borderRadius: "12px", padding: "1.25rem 1.5rem", marginBottom: "1.5rem" }}>
+      <div style={{ color: "#e2e8f0", fontWeight: "bold", fontSize: "1rem", marginBottom: "0.25rem" }}>Extra tools</div>
+      <div style={{ color: "#94a3b8", fontSize: "0.85rem", marginBottom: "0.85rem" }}>
+        Not part of the main training. Their progress is separate.
+      </div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
+        {EXTRA_TOOLS.map((t) => (
+          <Link key={t.href} href={t.href} style={{ color: "#93c5fd", border: "1px solid #3a4a6a", borderRadius: "8px", padding: "0.5rem 0.85rem", fontSize: "0.88rem", textDecoration: "none" }}>
+            {t.label}
+          </Link>
+        ))}
+      </div>
     </div>
   );
 }
@@ -574,6 +627,8 @@ export default function Settings() {
         Settings
       </h1>
 
+      <AccountSection />
+
       {/* Sprint 10: Daily Puzzle Goal */}
       <div style={{ backgroundColor: "#1a1a2e", border: "1px solid #2e3a5c", borderRadius: "12px", padding: "1.5rem", marginBottom: "1.5rem" }}>
         <h2 style={{ color: "#e2e8f0", fontSize: "1.2rem", fontWeight: "bold", marginBottom: "0.4rem" }}>
@@ -642,20 +697,18 @@ export default function Settings() {
       {/* Sprint 41: Training Options */}
       <TrainingOptionsSection />
 
+      <BoardAidsSection />
+
       {/* Sprint 9: Board & Piece Themes */}
       <BoardThemeSettings />
 
       {/* Rating Tracking Section — Sprint 4 */}
       <RatingTrackingSection />
 
-      {/* Sprint 8: Aggregate Data Opt-In */}
-      <AggregateDataSettings
-        settings={getUserSettings()}
-        onSave={(s) => { saveUserSettings(s); }}
-      />
-
       {/* Sprint 9: Data Export */}
       <DataExport />
+
+      <ExtraToolsSection />
 
       {/* PGN Upload Section */}
       <div style={{ backgroundColor: "#1a1a2e", border: "1px solid #2e3a5c", borderRadius: "12px", padding: "1.5rem", marginBottom: "1.5rem" }}>

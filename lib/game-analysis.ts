@@ -1,10 +1,16 @@
 // lib/game-analysis.ts
-// Shared connected-account game analysis for Training Plan coaching output
+// Checks the player's recent games with Stockfish: which tactical chances came
+// up, which were taken, and puzzles built from the ones that were missed.
 
 import { Chess, type Square } from "chess.js";
 
 type Platform = "chesscom" | "lichess";
-type GameResult = { pgn: string; playerColor: string };
+type GameResult = {
+  pgn: string;
+  playerColor: string;
+  url?: string;
+  timeClass?: string;
+};
 
 export interface PatternSummary {
   pattern: string;
@@ -21,9 +27,30 @@ export interface MissedTactic {
   evalGap?: number;
   rating?: number;
   engineVerified?: boolean;
+  /** What happened in the game, for the "In your game" note after a puzzle. */
+  playedSan?: string;
+  bestSan?: string;
+  gameUrl?: string;
+  timeClass?: string;
 }
 
+export type GamePhase = "opening" | "middlegame" | "endgame";
+
+/** How often a chance came up, and how often the player took it. */
+export interface ChanceStat {
+  found: number;
+  missed: number;
+}
+
+export interface MotifStat extends ChanceStat {
+  pattern: string;
+}
+
+/** Bump when the method changes, so stored results are recomputed. */
+export const ANALYSIS_VERSION = 2;
+
 export interface StoredGameAnalysis {
+  version?: number;
   missedTactics: MissedTactic[];
   strengths: PatternSummary[];
   weaknesses: PatternSummary[];
@@ -34,25 +61,11 @@ export interface StoredGameAnalysis {
   gameCount: number;
   /** True when the miss list was verified by Stockfish rather than heuristics. */
   engineVerified?: boolean;
-}
-
-const CANONICAL_PATTERN_LABELS: Record<string, string> = {
-  fork: "Fork",
-  pin: "Pin",
-  skewer: "Skewer",
-  check: "Checks",
-  "winning capture": "Winning Captures",
-  exchange: "Exchanges",
-  "discovered attack": "Discovered Attacks",
-  "back rank mate": "Back Rank Mates",
-};
-
-function normalizePatternLabel(raw: string): string {
-  const key = raw.trim().toLowerCase();
-  return CANONICAL_PATTERN_LABELS[key] ?? raw
-    .split(" ")
-    .map((x) => x.charAt(0).toUpperCase() + x.slice(1).toLowerCase())
-    .join(" ");
+  /** v2: every tactical chance, found or missed. */
+  motifs?: MotifStat[];
+  phases?: Record<GamePhase, ChanceStat>;
+  positionsChecked?: number;
+  record?: { wins: number; losses: number; draws: number };
 }
 
 function parsePgnMoves(pgn: string): string[] {
@@ -215,38 +228,7 @@ function hasSkewerOpportunity(fen: string): boolean {
   return false;
 }
 
-// Detect whether a back-rank mate threat exists: we can move a rook or queen to
-// the opponent's back rank to deliver check or checkmate.
-function hasBackRankThreat(fen: string): boolean {
-  try {
-    const c = new Chess(fen);
-    const moves = c.moves({ verbose: true });
-    const sideToMove = fen.split(" ")[1] as "w" | "b";
-    const backRank = sideToMove === "w" ? "8" : "1";
-    for (const m of moves) {
-      if (m.piece !== "r" && m.piece !== "q") continue;
-      if (m.to[1] !== backRank) continue;
-      const clone = new Chess(fen);
-      clone.move(m);
-      if (clone.isCheckmate() || clone.inCheck()) return true;
-    }
-  } catch { /* ignore */ }
-  return false;
-}
-
-// Priority order for labeling the best available tactic
-// Only includes patterns that represent real tactical misses worth training
-const TACTIC_PRIORITY = [
-  "checkmate",
-  "fork",
-  "discovered attack",
-  "winning capture",
-  "pin",
-  "skewer",
-  "back rank mate",
-] as const;
-
-type TacticLabel = (typeof TACTIC_PRIORITY)[number];
+type TacticLabel = "fork" | "discovered attack" | "winning capture" | "pin" | "skewer";
 
 // FAST tactic scanner — optimized for browser performance.
 // Focuses on captures and checks — the moves most likely to be tactical.
@@ -307,44 +289,16 @@ function findAvailableTactics(fen: string): Map<TacticLabel, string[]> {
   return found;
 }
 
-// Detect the best tactic available in a position.
-// If `actualPlayerMove` is provided, only returns the tactic label if the player
-// did NOT execute any of the available tactics — i.e., the tactic was missed.
-function detectMissedTactic(fen: string, actualPlayerMove?: string): TacticLabel | null {
-  const tactics = findAvailableTactics(fen);
-  if (tactics.size === 0) return null;
+// ── Position collection ─────────────────────────────────────────────────────
 
-  const bestTactic = TACTIC_PRIORITY.find((t) => tactics.has(t)) ?? null;
-  if (!bestTactic) return null;
-
-  // If we know the player's actual move, check whether they executed any tactic
-  if (actualPlayerMove) {
-    const normalize = (u: string) => u.replace(/undefined$/, "").toLowerCase();
-    const playerNorm = normalize(actualPlayerMove);
-
-    for (const ucis of Array.from(tactics.values())) {
-      if (ucis.some((u) => normalize(u) === playerNorm)) {
-        return null; // Player executed a tactic — not missed
-      }
-    }
-  }
-
-  return bestTactic;
-}
-
-// ── Candidate collection (cheap chess.js pre-filter) ────────────────────────
-//
-// Stage 1 of the two-stage pipeline: quickly flag positions where a tactic
-// MIGHT have existed. Stage 2 (Stockfish) verifies each candidate and
-// classifies the real motif. The heuristic label is only used as a fallback
-// when the engine is unavailable.
-
-interface MissCandidate {
+interface ScanPosition {
+  game: number;
   fen: string;
   playedUci: string;
+  playedSan: string;
   moveNumber: number;
-  heuristicLabel: string;
-  severity: number;
+  /** Square the opponent just captured on: retaking there is routine. */
+  recaptureSquare: string | null;
 }
 
 // Cooperative yield that is NOT subject to background-tab timer throttling.
@@ -365,79 +319,52 @@ function yieldToEventLoop(): Promise<void> {
   });
 }
 
-const HEURISTIC_SEVERITY: Record<string, number> = {
-  "checkmate": 5,
-  "back rank mate": 4,
-  "fork": 3,
-  "winning capture": 3,
-  "discovered attack": 2,
-  "pin": 2,
-  "skewer": 2,
-};
+const SKIP_OPENING_PLIES = 12;
 
-async function collectMissCandidates(games: GameResult[]): Promise<MissCandidate[]> {
-  const candidates: MissCandidate[] = [];
-  let totalParsedMoves = 0;
-  let totalPlayerMoves = 0;
-
-  for (const { pgn, playerColor } of games) {
-    // This scan is CPU-heavy (chess.js clones per candidate move). Yield to
-    // the event loop between games so the UI stays responsive while the
-    // analysis runs in the background.
+/** Every position where the player had a choice to make, after the opening. */
+async function collectPlayerPositions(games: GameResult[]): Promise<ScanPosition[]> {
+  const out: ScanPosition[] = [];
+  for (let g = 0; g < games.length; g++) {
     await yieldToEventLoop();
-    const moves = parsePgnMoves(pgn);
-    totalParsedMoves += moves.length;
-    const isWhite = playerColor.toLowerCase().startsWith("w");
+    const me = games[g].playerColor.toLowerCase().startsWith("w") ? "w" : "b";
     const c = new Chess();
-    let moveNum = 0;
-
+    let recaptureSquare: string | null = null;
+    const moves = parsePgnMoves(games[g].pgn);
     for (let i = 0; i < moves.length; i++) {
       const uci = moves[i];
-      moveNum++;
       const fen = c.fen();
-
+      const isPlayer = c.turn() === me;
+      const hasChoice = isPlayer && i >= SKIP_OPENING_PLIES && c.moves().length > 1;
+      let mv: ReturnType<Chess["move"]>;
       try {
-        c.move({
-          from: uci.slice(0, 2),
-          to: uci.slice(2, 4),
-          promotion: uci.length === 5 ? uci[4] : undefined,
-        });
+        mv = c.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || undefined });
       } catch {
         break;
       }
-
-      // Skip first 6 full moves (12 half-moves) — very early opening
-      if (moveNum <= 12) continue;
-
-      const wasPlayerTurn = isWhite
-        ? fen.split(" ")[1] === "w"
-        : fen.split(" ")[1] === "b";
-      if (!wasPlayerTurn) continue;
-      totalPlayerMoves++;
-
-      // Primary detector (captures/forks/checks), excludes tactics the player played
-      let label: string | null = detectMissedTactic(fen, uci);
-      // Widen the net with the ray-based detectors so pin/skewer/back-rank
-      // positions reach engine verification too.
-      if (!label) {
-        if (hasBackRankThreat(fen)) label = "back rank mate";
-        else if (hasPinOpportunity(fen)) label = "pin";
-        else if (hasSkewerOpportunity(fen)) label = "skewer";
-      }
-      if (label) {
-        candidates.push({
-          fen,
-          playedUci: uci,
-          moveNumber: moveNum,
-          heuristicLabel: label,
-          severity: HEURISTIC_SEVERITY[label] ?? 1,
+      if (hasChoice) {
+        out.push({
+          game: g, fen, playedUci: uci, playedSan: mv.san,
+          moveNumber: Math.floor(i / 2) + 1, recaptureSquare,
         });
       }
+      recaptureSquare = mv.captured ? mv.to : null;
     }
   }
+  return out;
+}
 
-  console.log(`[CTT] Parsed ${totalParsedMoves} moves, ${totalPlayerMoves} player moves, ${candidates.length} miss candidates`);
-  return candidates;
+function phaseOf(fen: string, moveNumber: number): GamePhase {
+  const pieces = fen.split(" ")[0].replace(/[^nbrqNBRQ]/g, "").length;
+  if (pieces <= 6) return "endgame";
+  return moveNumber <= 12 ? "opening" : "middlegame";
+}
+
+function sanOf(fen: string, uci: string): string | undefined {
+  try {
+    return new Chess(fen).move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || undefined }).san;
+  } catch {
+    return undefined;
+  }
 }
 
 // ── Motif classification of an engine line ──────────────────────────────────
@@ -631,106 +558,199 @@ function classifyMotif(fen: string, pv: string[], mate: number | null): string {
   }
 }
 
-// ── Stage 2: engine verification ────────────────────────────────────────────
+// ── Engine scan ─────────────────────────────────────────────────────────────
 
-const VERIFY_DEPTH = 13;
-const VERIFY_MOVETIME_MS = 1500; // bounds a 120-candidate run to ~3 minutes
-const MAX_VERIFY_CANDIDATES = 120;
-const MIN_MISS_GAP_CP = 150;
+const SCAN_DEPTH = 13;
+const SCAN_MOVETIME_MS = 1500;
+/** The best move must beat the second best by this much to count as a chance. */
+const MIN_GAP_CP = 150;
+/** Already this far ahead without the tactic: missing it teaches nothing. */
+const ALREADY_WINNING_CP = 500;
+const MAX_SOLUTION_PLIES = 5;
 
-async function verifyCandidatesWithEngine(
-  candidates: MissCandidate[],
-  onProgress?: (done: number, total: number) => void
-): Promise<MissedTactic[]> {
-  const { StockfishClient, scoreToCentipawns, estimateRating, pvToSolution } = await import("@/lib/stockfish-client");
-  const client = new StockfishClient();
-  const verified: MissedTactic[] = [];
-  const normalize = (u: string) => u.replace(/undefined$/, "").toLowerCase();
+type ProgressFn = (done: number, total: number) => void;
 
-  try {
-    await client.init();
-    for (let ci = 0; ci < candidates.length; ci++) {
-      const cand = candidates[ci];
-      if (ci % 10 === 0) onProgress?.(ci, candidates.length);
-      let snapshots;
-      try {
-        snapshots = await client.analyzeFen(cand.fen, VERIFY_DEPTH, VERIFY_MOVETIME_MS);
-      } catch (posErr) {
-        console.warn("[CTT] analyzeFen failed for candidate", ci, posErr);
-        continue; // one bad position shouldn't kill the run
-      }
-      const best = snapshots.get(1);
-      const second = snapshots.get(2);
-      if (!best?.pv?.length) continue;
-      const bestCp = scoreToCentipawns(best);
-      if (bestCp === null) continue;
-      const secondCp = scoreToCentipawns(second);
-      const gap = secondCp === null ? Math.abs(bestCp) : bestCp - secondCp;
-
-      // A real miss: a single clearly-best move existed (big gap), the
-      // resulting position is at least OK for the player, and the player
-      // played something else.
-      if (gap < MIN_MISS_GAP_CP || bestCp < -50) continue;
-      if (normalize(best.pv[0]) === normalize(cand.playedUci)) continue;
-
-      // Odd-length line ending on the player's move — see pvToSolution.
-      const bestLine = pvToSolution(best.pv, 4);
-      if (bestLine.length === 0) continue;
-      verified.push({
-        pattern: classifyMotif(cand.fen, best.pv, best.mate),
-        fen: cand.fen,
-        moveNumber: cand.moveNumber,
-        bestLine,
-        evalGap: Math.round(Math.min(gap, 100000)),
-        rating: estimateRating(bestCp, gap, best.depth, bestLine.length),
-        engineVerified: true,
-      });
-    }
-  } finally {
-    client.dispose();
-  }
-  return verified;
+function engineCount(): number {
+  const cores = typeof navigator !== "undefined" ? navigator.hardwareConcurrency || 2 : 2;
+  return Math.max(1, Math.min(4, Math.floor(cores / 2)));
 }
 
-function buildPatternSummaries(
-  missed: Array<{ pattern: string; fen: string; moveNumber?: number }>
-): {
+interface ScanResult {
+  missed: MissedTactic[];
+  motifs: MotifStat[];
+  phases: Record<GamePhase, ChanceStat>;
+  positionsChecked: number;
+}
+
+/**
+ * Check every one of the player's moves with Stockfish. A "chance" is a
+ * position where one move was clearly best; it was found if the player chose
+ * it and missed otherwise. Counting both is what makes a real miss rate (and
+ * real strengths) possible.
+ *
+ * Earlier versions guessed at interesting positions first and only checked
+ * 120 of them. On 50 real games that kept 4 misses out of 37.
+ */
+async function scanGames(games: GameResult[], onProgress?: ProgressFn): Promise<ScanResult> {
+  const engine = await import("@/lib/stockfish-client");
+  const { scoreToCentipawns, estimateRating } = engine;
+  const positions = await collectPlayerPositions(games);
+
+  const motifs = new Map<string, MotifStat>();
+  const phases: ScanResult["phases"] = {
+    opening: { found: 0, missed: 0 },
+    middlegame: { found: 0, missed: 0 },
+    endgame: { found: 0, missed: 0 },
+  };
+  const missed: Array<{ order: number; tactic: MissedTactic }> = [];
+  let next = 0;
+  let done = 0;
+  let checked = 0;
+
+  type Client = InstanceType<typeof engine.StockfishClient>;
+
+  const chanceAt = async (client: Client, fen: string) => {
+    const snaps = await client.analyzeFen(fen, SCAN_DEPTH, SCAN_MOVETIME_MS);
+    const best = snaps.get(1);
+    const bestCp = scoreToCentipawns(best);
+    const secondCp = scoreToCentipawns(snaps.get(2));
+    if (!best?.pv.length || bestCp === null) return null;
+    const gap = secondCp === null ? null : bestCp - secondCp;
+    return { best, bestCp, secondCp, gap };
+  };
+
+  /** Extend past the first move only while the follow-up is also forced. */
+  const buildLine = async (client: Client, fen: string, firstMove: string): Promise<string[]> => {
+    const line = [firstMove];
+    const c = new Chess(fen);
+    const play = (uci: string) =>
+      c.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || undefined });
+    try {
+      play(firstMove);
+      while (line.length + 2 <= MAX_SOLUTION_PLIES && !c.isGameOver()) {
+        const reply = (await chanceAt(client, c.fen()))?.best.pv[0];
+        if (!reply) break;
+        play(reply);
+        if (c.isGameOver()) break;
+        const follow = await chanceAt(client, c.fen());
+        if (!follow || follow.gap === null || follow.gap < MIN_GAP_CP || follow.bestCp < -50) break;
+        line.push(reply, follow.best.pv[0]);
+        play(follow.best.pv[0]);
+      }
+    } catch { /* keep the part that worked */ }
+    return line;
+  };
+
+  const work = async () => {
+    let client = new engine.StockfishClient();
+    try {
+      await client.init();
+      while (next < positions.length) {
+        const order = next++;
+        const pos = positions[order];
+        try {
+          const r = await chanceAt(client, pos.fen);
+          checked++;
+          const isChance = r !== null && r.gap !== null && r.gap >= MIN_GAP_CP &&
+            r.bestCp >= -50 && (r.secondCp ?? 0) < ALREADY_WINNING_CP;
+          if (r && isChance && r.best.pv[0].slice(2, 4) !== pos.recaptureSquare) {
+            const bestUci = r.best.pv[0];
+            const pattern = classifyMotif(pos.fen, r.best.pv, r.best.mate);
+            const stat = motifs.get(pattern) ?? { pattern, found: 0, missed: 0 };
+            motifs.set(pattern, stat);
+            const phase = phases[phaseOf(pos.fen, pos.moveNumber)];
+            if (bestUci === pos.playedUci) {
+              stat.found++;
+              phase.found++;
+            } else {
+              stat.missed++;
+              phase.missed++;
+              const bestLine = await buildLine(client, pos.fen, bestUci);
+              const game = games[pos.game];
+              missed.push({
+                order,
+                tactic: {
+                  pattern,
+                  fen: pos.fen,
+                  moveNumber: pos.moveNumber,
+                  bestLine,
+                  evalGap: Math.round(Math.min(r.gap ?? 0, 100000)),
+                  rating: estimateRating(r.bestCp, r.gap ?? 0, r.best.depth, bestLine.length),
+                  engineVerified: true,
+                  playedSan: pos.playedSan,
+                  bestSan: sanOf(pos.fen, bestUci),
+                  gameUrl: game.url,
+                  timeClass: game.timeClass,
+                },
+              });
+            }
+          }
+        } catch (err) {
+          // A hung engine must not end the scan: replace it and carry on.
+          console.warn("[CTT] engine restarted during scan", err);
+          client.dispose();
+          client = new engine.StockfishClient();
+          await client.init();
+        }
+        done++;
+        if (done % 10 === 0 || done === positions.length) onProgress?.(done, positions.length);
+      }
+    } finally {
+      client.dispose();
+    }
+  };
+
+  onProgress?.(0, positions.length);
+  await Promise.all(Array.from({ length: engineCount() }, work));
+  if (positions.length > 0 && checked === 0) throw new Error("The chess engine could not check any positions.");
+
+  return {
+    // Games arrive newest first, so this keeps the most recent misses on top.
+    missed: missed.sort((a, b) => a.order - b.order).map((m) => m.tactic),
+    motifs: Array.from(motifs.values()).sort((a, b) => b.missed - a.missed || a.found - b.found),
+    phases,
+    positionsChecked: checked,
+  };
+}
+
+/** Needs a few chances before "good at this" means anything. */
+const MIN_CHANCES_FOR_STRENGTH = 5;
+
+export function summarizeMotifs(motifs: MotifStat[]): {
   strengths: PatternSummary[];
   weaknesses: PatternSummary[];
   recommendation: string;
 } {
-  const counts: Record<string, number> = {};
-  for (const item of missed) counts[item.pattern] = (counts[item.pattern] || 0) + 1;
-
-  const total = missed.length || 1;
-  const ranked = Object.entries(counts)
-    .map(([pattern, count]) => ({ pattern, count, share: count / total }))
-    .sort((a, b) => b.count - a.count);
-
-  const weaknesses = ranked.slice(0, 3);
-  const weakSet = new Set(weaknesses.map((x) => x.pattern));
-
-  // Strengths: canonical patterns that are NOT in the weakness list
-  const allPatterns = [
-    "Fork",
-    "Pin",
-    "Skewer",
-    "Checks",
-    "Winning Captures",
-    "Discovered Attacks",
-    "Back Rank Mates",
-  ];
-  const strengths = allPatterns
-    .filter((p) => !weakSet.has(p))
+  const totalMissed = motifs.reduce((n, m) => n + m.missed, 0);
+  const isStrength = (m: MotifStat) =>
+    m.found + m.missed >= MIN_CHANCES_FOR_STRENGTH && m.found / (m.found + m.missed) >= 0.7;
+  const weaknesses = motifs
+    .filter((m) => m.missed > 0 && !isStrength(m))
+    .sort((a, b) => b.missed - a.missed || a.found - b.found)
     .slice(0, 3)
-    .map((pattern) => ({ pattern, count: 0, share: 0 }));
-
-  const recommendation =
-    weaknesses.length > 0
-      ? `Focus on ${weaknesses[0].pattern} (${Math.round(weaknesses[0].share * 100)}% of missed tactics). Master this pattern to eliminate your biggest tactical blind spot.`
-      : "Connect more games or train a few patterns to unlock personalized coaching recommendations.";
-
+    .map((m) => ({ pattern: m.pattern, count: m.missed, share: m.missed / totalMissed }));
+  const strengths = motifs
+    .filter(isStrength)
+    .sort((a, b) => b.found / (b.found + b.missed) - a.found / (a.found + a.missed))
+    .slice(0, 3)
+    .map((m) => ({ pattern: m.pattern, count: m.found, share: m.found / (m.found + m.missed) }));
+  const top = motifs.find((m) => m.pattern === weaknesses[0]?.pattern);
+  const recommendation = top
+    ? `${top.pattern}: you missed ${top.missed} of ${top.missed + top.found} chances. Your set leans toward these.`
+    : "No missed tactics in these games.";
   return { strengths, weaknesses, recommendation };
+}
+
+function gameRecord(games: GameResult[]): { wins: number; losses: number; draws: number } {
+  const record = { wins: 0, losses: 0, draws: 0 };
+  for (const g of games) {
+    const result = /\[Result "([^"]+)"\]/.exec(g.pgn)?.[1];
+    const white = g.playerColor.toLowerCase().startsWith("w");
+    if (result === "1/2-1/2") record.draws++;
+    else if (result === "1-0") record[white ? "wins" : "losses"]++;
+    else if (result === "0-1") record[white ? "losses" : "wins"]++;
+  }
+  return record;
 }
 
 export async function fetchRecentGames(
@@ -758,6 +778,9 @@ export async function fetchRecentGames(
       const { games } = (await res.json()) as {
         games: Array<{
           pgn: string;
+          url?: string;
+          rules?: string;
+          time_class?: string;
           white: { username: string };
           black: { username: string };
         }>;
@@ -765,9 +788,12 @@ export async function fetchRecentGames(
       if (!games?.length) continue;
 
       for (const g of [...games].reverse()) {
-        if (!g.pgn) continue;
+        // Variants (Chess960, bughouse…) would be replayed from the wrong start.
+        if (!g.pgn || (g.rules && g.rules !== "chess")) continue;
         allGames.push({
           pgn: g.pgn,
+          url: g.url,
+          timeClass: g.time_class,
           playerColor:
             g.white.username.toLowerCase() === username.toLowerCase()
               ? "white"
@@ -932,126 +958,95 @@ export async function buildThreatDetectionPuzzlesFromGames(
   return results;
 }
 
+export type AnalysisProgress =
+  | { phase: "fetching" }
+  | { phase: "checking"; done: number; total: number };
+
+/** Written while a run is alive, so other tabs can tell running from crashed. */
+export const ANALYSIS_HEARTBEAT_KEY = "ctt_analysis_heartbeat";
+
 export async function runGameAnalysis(
   username: string,
-  platform: Platform = "chesscom"
+  platform: Platform = "chesscom",
+  onProgress?: (p: AnalysisProgress) => void
 ): Promise<boolean> {
   if (typeof window === "undefined") return false;
   const debugLines: string[] = [];
-  const dbg = (msg: string) => { debugLines.push(msg); console.log(msg); localStorage.setItem("ctt_analysis_debug", JSON.stringify(debugLines)); };
+  const dbg = (msg: string) => {
+    debugLines.push(msg);
+    console.log(msg);
+    try { localStorage.setItem("ctt_analysis_debug", JSON.stringify(debugLines)); } catch { /* quota */ }
+  };
+  const beat = () => {
+    try { localStorage.setItem(ANALYSIS_HEARTBEAT_KEY, String(Date.now())); } catch { /* quota */ }
+  };
+  const heartbeat = setInterval(beat, 2000);
   try {
-    // Signal that analysis is in progress so UI can show loading state
+    beat();
     localStorage.setItem("ctt_analysis_status", "running");
-    dbg(`[CTT] Starting game analysis v3 for ${username} ${platform}`);
+    onProgress?.({ phase: "fetching" });
+    dbg(`[CTT] Starting game analysis v${ANALYSIS_VERSION} on ${platform}`);
 
     const games = await fetchRecentGames(username, platform);
     dbg(`[CTT] Fetched ${games.length} games`);
-    if (games.length > 0) {
-      // Debug: show first game's PGN length and first 100 chars
-      const firstPgn = games[0].pgn;
-      console.log("[CTT] First game PGN length:", firstPgn.length, "preview:", firstPgn.slice(0, 100));
-      // Debug: test parsing on first game
-      const testMoves = parsePgnMoves(firstPgn);
-      console.log("[CTT] First game parsed moves:", testMoves.length, "sample:", testMoves.slice(0, 5));
-    }
     if (games.length === 0) {
-      localStorage.setItem("ctt_analysis_status", "done");
-      return false;
-    }
-
-    // Stage 1: cheap candidate collection
-    const candidates = await collectMissCandidates(games);
-    const capped = [...candidates]
-      .sort((a, b) => b.severity - a.severity)
-      .slice(0, MAX_VERIFY_CANDIDATES);
-
-    // Stage 2: Stockfish verification + motif classification.
-    // Falls back to heuristic labels if the engine can't start (e.g. WASM
-    // unavailable) so analysis still produces something.
-    let missed: MissedTactic[];
-    let engineVerified = true;
-    try {
-      dbg(`[CTT] Verifying ${capped.length} candidates with Stockfish...`);
-      missed = await verifyCandidatesWithEngine(capped, (done, total) =>
-        dbg(`[CTT] Verified ${done}/${total} candidates (${new Date().toLocaleTimeString()})`)
-      );
-      dbg(`[CTT] Engine verified ${missed.length}/${capped.length} candidate misses`);
-    } catch (engineErr) {
-      engineVerified = false;
-      dbg(`[CTT] Engine unavailable (${engineErr instanceof Error ? engineErr.message : engineErr}) — using heuristic labels`);
-      missed = capped.map((cand) => ({
-        pattern: normalizePatternLabel(cand.heuristicLabel),
-        fen: cand.fen,
-        moveNumber: cand.moveNumber,
-      }));
-    }
-    console.log("[CTT] Analysis complete. Missed tactics:", missed.length);
-
-    // If no missed tactics found, don't store empty data — let auto-retry handle it
-    if (missed.length === 0) {
-      console.warn("[CTT] No missed tactics detected — skipping localStorage write so auto-retry can re-analyze");
       localStorage.setItem("ctt_analysis_status", "empty");
       return false;
     }
-    const { strengths, weaknesses, recommendation } =
-      buildPatternSummaries(missed);
+
+    const scan = await scanGames(games, (done, total) => onProgress?.({ phase: "checking", done, total }));
+    const missed = scan.missed;
+    dbg(`[CTT] Checked ${scan.positionsChecked} positions: ${missed.length} missed chances`);
 
     const payload: StoredGameAnalysis = {
+      version: ANALYSIS_VERSION,
       missedTactics: missed,
-      strengths,
-      weaknesses,
-      recommendation,
+      ...summarizeMotifs(scan.motifs),
+      motifs: scan.motifs,
+      phases: scan.phases,
+      positionsChecked: scan.positionsChecked,
+      record: gameRecord(games),
       platform,
       username,
       analyzedAt: new Date().toISOString(),
       gameCount: games.length,
-      engineVerified,
+      engineVerified: true,
     };
 
     // NOTE: do NOT write ctt_custom_analysis here — that key belongs to
-    // CustomPuzzles and uses a different schema (StoredAnalysis); writing
-    // this payload there silently wiped Custom Puzzles state on every
-    // weekly auto-analysis.
+    // CustomPuzzles and uses a different schema (StoredAnalysis).
     localStorage.setItem("ctt_game_analysis", JSON.stringify(payload));
-    localStorage.setItem("ctt_custom_platform", platform);
-    localStorage.setItem("ctt_custom_username", username);
-    localStorage.setItem("ctt_analysis_status", "done");
-
-    // Build threat detection puzzles from the user's games
-    const threatPuzzles = await buildThreatDetectionPuzzlesFromGames(
-      games,
-      `${platform}:${username}`
-    );
-    dbg(`[CTT] Built ${threatPuzzles.length} threat detection puzzles from games`);
-    localStorage.setItem(THREAT_DETECTION_GAMES_KEY, JSON.stringify(threatPuzzles));
 
     // Auto-build own-game puzzles from the verified misses so the daily
     // training blend (generateMasterySet) and Custom Puzzles work with zero
     // manual steps. ctt_custom_queue is a string[] of puzzle ids (the old
     // code wrote objects here, which its consumer couldn't read).
     try {
-      if (engineVerified) {
-        const { buildPuzzleFromVerifiedMiss } = await import("@/lib/custom-puzzle-generator");
-        const generated = missed
-          .map((m, i) => buildPuzzleFromVerifiedMiss(m, i))
-          .filter((p): p is NonNullable<typeof p> => p !== null);
-        if (generated.length > 0) {
-          localStorage.setItem("ctt_custom_puzzles_generated", JSON.stringify(generated));
-          localStorage.setItem("ctt_custom_queue", JSON.stringify(generated.map((p) => p.id)));
-          dbg(`[CTT] Auto-built ${generated.length} own-game puzzles from verified misses`);
-        }
+      const { buildPuzzleFromVerifiedMiss } = await import("@/lib/custom-puzzle-generator");
+      const generated = missed
+        .map((m, i) => buildPuzzleFromVerifiedMiss(m, i))
+        .filter((p): p is NonNullable<typeof p> => p !== null);
+      if (generated.length > 0) {
+        localStorage.setItem("ctt_custom_puzzles_generated", JSON.stringify(generated));
+        localStorage.setItem("ctt_custom_queue", JSON.stringify(generated.map((p) => p.id)));
+        dbg(`[CTT] Auto-built ${generated.length} own-game puzzles from verified misses`);
       }
     } catch (autoErr) {
       // non-fatal — Custom Puzzles can still build on demand
       dbg(`[CTT] Auto-build of own-game puzzles failed: ${autoErr instanceof Error ? autoErr.message : autoErr}`);
     }
 
-    console.log("[CTT] Analysis saved to localStorage successfully");
+    // Last on purpose: "done" means the own-game puzzles are ready too, which
+    // is what building Set 1 waits for.
+    localStorage.setItem("ctt_analysis_status", "done");
     return true;
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     dbg(`[CTT] Game analysis FAILED: ${errMsg}`);
-    localStorage.setItem("ctt_analysis_status", "error");
+    try { localStorage.setItem("ctt_analysis_status", "error"); } catch { /* quota */ }
     return false;
+  } finally {
+    clearInterval(heartbeat);
+    try { localStorage.removeItem(ANALYSIS_HEARTBEAT_KEY); } catch { /* ignore */ }
   }
 }

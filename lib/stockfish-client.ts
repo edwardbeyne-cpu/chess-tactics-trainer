@@ -1,6 +1,7 @@
 // Shared Stockfish WASM client.
 // Used by lib/game-analysis.ts (miss verification) and
-// lib/custom-puzzle-generator.ts (puzzle building) so both run the same engine.
+// lib/custom-puzzle-generator.ts (puzzle building) so both run the same engine,
+// and by the study panel (LiveEngine).
 
 export interface AnalysisSnapshot {
   depth: number;
@@ -150,16 +151,26 @@ export class StockfishClient {
     this.worker.postMessage('setoption name MultiPV value 2');
 
     return new Promise<Map<number, AnalysisSnapshot>>((resolve, reject) => {
-      this.pendingResolve = resolve;
-      this.pendingReject = reject;
+      const hardStop = movetimeMs ? movetimeMs + 5000 : 20000;
+      let giveUp: number | undefined;
+      const softTimer = window.setTimeout(() => {
+        this.worker?.postMessage('stop');
+        // An engine that ignores "stop" is hung. Fail the call so the caller
+        // can replace the client instead of waiting forever.
+        giveUp = window.setTimeout(() => {
+          this.pendingResolve = null;
+          this.pendingReject = null;
+          reject(new Error('Stockfish stopped responding.'));
+        }, 3000);
+      }, hardStop);
+      const clear = () => {
+        window.clearTimeout(softTimer);
+        window.clearTimeout(giveUp);
+      };
+      this.pendingResolve = (value) => { clear(); resolve(value); };
+      this.pendingReject = (reason) => { clear(); reject(reason); };
       const goCmd = movetimeMs ? `go depth ${depth} movetime ${movetimeMs}` : `go depth ${depth}`;
       this.worker?.postMessage(goCmd);
-      const hardStop = movetimeMs ? movetimeMs + 5000 : 20000;
-      window.setTimeout(() => {
-        if (this.pendingReject === reject) {
-          this.worker?.postMessage('stop');
-        }
-      }, hardStop);
     });
   }
 
@@ -170,5 +181,124 @@ export class StockfishClient {
     this.pendingResolve = null;
     this.pendingReject = null;
     this.currentSnapshots.clear();
+  }
+}
+
+// ── Live analysis (study panel) ─────────────────────────────────────────────
+
+export interface LiveLine {
+  multipv: number;
+  depth: number;
+  score: number | null; // centipawns, side to move
+  mate: number | null;  // moves to mate, side to move
+  pv: string[];
+}
+
+/**
+ * Streaming engine for the study panel: call `analyze` every time the position
+ * changes and only lines for the latest position are reported. A running
+ * search is stopped first, and its leftover output is dropped until the engine
+ * confirms with "bestmove" — otherwise the old position's score would flash up
+ * against the new board.
+ */
+export class LiveEngine {
+  private worker: Worker | null = null;
+  private ready = false;
+  private searching = false;
+  private stale = false;
+  private queued: string | null = null;
+  private lines = new Map<number, LiveLine>();
+  private failTimer: number | null = null;
+
+  constructor(
+    private readonly handlers: {
+      onLines: (fen: string, lines: LiveLine[]) => void;
+      onDone: (fen: string) => void;
+      onError: (message: string) => void;
+    },
+    private readonly depth = 20,
+    private readonly multipv = 3
+  ) {}
+
+  private current = '';
+
+  analyze(fen: string): void {
+    this.queued = fen;
+    if (!this.worker) {
+      this.start();
+      return;
+    }
+    if (!this.ready) return;
+    if (this.searching) {
+      this.stale = true;
+      this.worker.postMessage('stop');
+      return;
+    }
+    this.startQueued();
+  }
+
+  dispose(): void {
+    if (this.failTimer !== null) window.clearTimeout(this.failTimer);
+    this.worker?.terminate();
+    this.worker = null;
+    this.ready = false;
+    this.searching = false;
+    this.queued = null;
+  }
+
+  private start(): void {
+    try {
+      this.worker = new Worker(STOCKFISH_PUBLIC_PATH);
+    } catch {
+      this.handlers.onError('The chess engine could not start in this browser.');
+      return;
+    }
+    this.failTimer = window.setTimeout(() => {
+      if (!this.ready) this.handlers.onError('The chess engine is taking too long to start.');
+    }, 20000);
+    this.worker.onerror = () => this.handlers.onError('The chess engine stopped unexpectedly.');
+    this.worker.onmessage = (event: MessageEvent<string>) => this.onLine(String(event.data || '').trim());
+    this.worker.postMessage('uci');
+  }
+
+  private onLine(line: string): void {
+    if (line === 'uciok') {
+      this.worker?.postMessage(`setoption name MultiPV value ${this.multipv}`);
+      this.worker?.postMessage('setoption name Hash value 32');
+      this.worker?.postMessage('isready');
+      return;
+    }
+    if (line === 'readyok') {
+      this.ready = true;
+      if (this.failTimer !== null) window.clearTimeout(this.failTimer);
+      this.startQueued();
+      return;
+    }
+    if (line.startsWith('bestmove')) {
+      this.searching = false;
+      const wasStale = this.stale;
+      this.stale = false;
+      if (!wasStale) this.handlers.onDone(this.current);
+      this.startQueued();
+      return;
+    }
+    if (this.stale) return;
+    const info = parseInfoLine(line);
+    if (!info || info.depth < 6 || info.pv.length === 0) return;
+    this.lines.set(info.multipv, info);
+    this.handlers.onLines(
+      this.current,
+      Array.from(this.lines.values()).sort((a, b) => a.multipv - b.multipv)
+    );
+  }
+
+  private startQueued(): void {
+    if (!this.worker || this.queued === null) return;
+    this.current = this.queued;
+    this.queued = null;
+    this.lines.clear();
+    this.searching = true;
+    this.worker.postMessage(`position fen ${this.current}`);
+    this.worker.postMessage(`go depth ${this.depth}`);
   }
 }

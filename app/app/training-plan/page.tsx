@@ -1,9 +1,9 @@
-import TrainingPlan from "@/components/TrainingPlan";
+import Progress from "@/components/Progress";
 
 export const metadata = {
-  title: "Training Plan — ChessTrainer",
+  title: "Progress — ChessTrainer",
 };
 
-export default function TrainingPlanPage() {
-  return <TrainingPlan />;
+export default function ProgressPage() {
+  return <Progress />;
 }

@@ -1,0 +1,248 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { installBrowser, type FakeStorage } from "./browser-stub";
+import * as wp from "@/lib/woodpecker";
+
+let storage: FakeStorage;
+const FAST = 5_000;
+const SLOW = 20_000;
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 11, 24, 20, 0));
+  storage = installBrowser();
+  storage.setItem("ctt_tactics_rating", JSON.stringify({ tacticsRating: 1700, tacticsRatingHistory: [], totalPuzzlesRated: 40 }));
+});
+afterEach(() => { vi.useRealTimers(); });
+
+const passDays = (n: number) => {
+  const d = new Date();
+  vi.setSystemTime(new Date(d.getFullYear(), d.getMonth(), d.getDate() + n, 9, 0));
+};
+
+async function newSet() {
+  const store = wp.loadStore();
+  await wp.ensureActiveSets(store);
+  const set = wp.defaultSet(store, "speed")!;
+  const attempt = (index: number, over: Partial<wp.AttemptInput> = {}) =>
+    wp.recordAttempt(store, { setId: set.id, index, correct: true, usedHint: false, isRetry: false, solveTimeMs: FAST, ...over })!;
+  const masterBlock = (block: number) => {
+    let last!: wp.AttemptOutcome;
+    for (let i = block * 50; i < (block + 1) * 50; i++) last = attempt(i);
+    return last;
+  };
+  return { store, set, attempt, masterBlock };
+}
+
+describe("a new set", () => {
+  it("has 200 different puzzles at or up to 200 above the level, easiest first", async () => {
+    const { set } = await newSet();
+    expect(set.puzzles).toHaveLength(200);
+    expect(new Set(set.puzzles.map((p) => p.id)).size).toBe(200);
+    const ratings = set.puzzles.map((p) => p.rating);
+    expect(Math.min(...ratings)).toBeGreaterThanOrEqual(1700);
+    expect(Math.max(...ratings)).toBeLessThanOrEqual(1900);
+    expect(ratings).toEqual([...ratings].sort((a, b) => a - b));
+  });
+
+  it("mixes the player's own missed chances into every block", async () => {
+    storage.setItem("ctt_custom_username", "tester");
+    storage.setItem("ctt_game_analysis", JSON.stringify({
+      version: 2, username: "tester", analyzedAt: new Date().toISOString(), weaknesses: [{ pattern: "Pin" }],
+      missedTactics: Array.from({ length: 30 }, (_, i) => ({
+        pattern: "Fork", fen: `6k1/5ppp/8/8/8/${i % 8 || ""}P${7 - (i % 8) || ""}/${i > 7 ? "P7" : "8"}/${i > 15 ? "1" : "R"}${i > 15 ? "R5K" : "6K"} w - - 0 1`,
+        bestLine: ["a1a8"], playedSan: "h3", bestSan: "Ra8#", gameUrl: "https://example.test/g",
+      })),
+    }));
+    const { set } = await newSet();
+    expect(set.puzzles).toHaveLength(200);
+    const perBlock = [0, 1, 2, 3].map((b) => wp.blockPuzzles(set, b).filter((p) => p.source === "own-game").length);
+    expect(Math.min(...perBlock)).toBeGreaterThanOrEqual(5);
+    expect(set.puzzles.find((p) => p.source === "own-game")?.meta).toMatchObject({ youPlayed: "h3", best: "Ra8#" });
+  });
+});
+
+describe("new misses from later games", () => {
+  it("fill untried slots of the current set and leave progress alone", async () => {
+    const { store, set, attempt } = await newSet();
+    for (let i = 0; i < 40; i++) attempt(i);
+    const kept = set.puzzles.slice(0, 40).map((p) => p.id);
+    storage.setItem("ctt_custom_username", "tester");
+    storage.setItem("ctt_game_analysis", JSON.stringify({
+      version: 2, username: "tester", analyzedAt: new Date().toISOString(),
+      missedTactics: Array.from({ length: 10 }, (_, i) => ({
+        pattern: "Fork", fen: `6k1/5ppp/8/8/8/${i % 8 || ""}P${7 - (i % 8) || ""}/${i > 7 ? "P7" : "8"}/R5K1 w - - 0 1`, bestLine: ["a1a8"],
+      })),
+    }));
+    expect(wp.addOwnGamePuzzles(store, set.id)).toBe(10);
+    expect(wp.addOwnGamePuzzles(store, set.id)).toBe(0);
+    expect(set.puzzles.slice(0, 40).map((p) => p.id)).toEqual(kept);
+    expect(set.puzzles).toHaveLength(200);
+    expect(set.puzzles.filter((p) => p.source === "own-game")).toHaveLength(10);
+  });
+});
+
+describe("blocks of 50", () => {
+  it("never serves puzzle 51 until the first 50 are all mastered", async () => {
+    const { store, set, attempt } = await newSet();
+    const served = new Set<number>();
+    for (let n = 0; n < 160; n++) {
+      const next = wp.nextUp(store, set)!;
+      served.add(next.index);
+      attempt(next.index, n % 3 === 0 ? { correct: false } : { solveTimeMs: SLOW });
+    }
+    expect(Math.max(...served)).toBe(49);
+    expect(served.size).toBe(50);
+  });
+
+  it("opens block 2 on the 50th mastered puzzle and carries on at puzzle 51", async () => {
+    const { store, set, attempt } = await newSet();
+    for (let i = 0; i < 49; i++) expect(attempt(i).unlockedBlock).toBeNull();
+    expect(attempt(49).unlockedBlock).toBe(2);
+    expect(wp.nextUp(store, set)).toMatchObject({ index: 50, mode: "practice" });
+  });
+
+  it("completes the set after all four blocks", async () => {
+    const { set, masterBlock } = await newSet();
+    expect([0, 1, 2].map((b) => masterBlock(b).unlockedBlock)).toEqual([2, 3, 4]);
+    expect(masterBlock(3).setComplete).toBe(true);
+    expect(set.completedAt).not.toBeNull();
+  });
+
+  it("keeps your place when you jump to another square", async () => {
+    const { store, set, attempt } = await newSet();
+    for (let i = 0; i < 10; i++) attempt(i, { solveTimeMs: SLOW });
+    attempt(3);
+    expect(wp.nextUp(store, set)!.index).toBe(10);
+  });
+});
+
+describe("spaced repetition", () => {
+  it("brings a mastered puzzle back after 1, 3, 7 and 21 days, then it is learned", async () => {
+    const { store, set, attempt } = await newSet();
+    expect(attempt(0).nextReviewDays).toBe(1);
+    for (const [gap, next] of [[1, 3], [3, 7], [7, 21], [21, null]] as const) {
+      if (gap > 1) {
+        passDays(gap - 1);
+        expect(wp.dueReviews(store, "speed")).toHaveLength(0);
+        passDays(1);
+      } else passDays(1);
+      expect(wp.nextUp(store, set)).toMatchObject({ index: 0, mode: "review" });
+      const out = attempt(0);
+      expect(out.wasReview).toBe(true);
+      expect(out.nextReviewDays).toBe(next);
+    }
+    expect(wp.isLearned(set.puzzles[0])).toBe(true);
+    passDays(400);
+    expect(wp.dueReviews(store, "speed")).toHaveLength(0);
+  });
+
+  it.each([
+    ["missed", { correct: false }],
+    ["solved with a hint", { correct: false, usedHint: true }],
+    ["solved too slowly", { solveTimeMs: SLOW }],
+  ])("sends a review back to practice when %s", async (_, how) => {
+    const { set, attempt } = await newSet();
+    attempt(0);
+    passDays(1);
+    const out = attempt(0, how);
+    expect(out.status).not.toBe("mastered");
+    expect(out.nextReviewDays).toBeNull();
+    expect(wp.nextIndex(set, 0)).toBe(0);
+    expect(attempt(0).nextReviewDays).toBe(1);
+  });
+
+  it("does not demote a mastered puzzle for slow extra practice", async () => {
+    const { attempt } = await newSet();
+    attempt(0);
+    expect(attempt(0, { solveTimeMs: SLOW })).toMatchObject({ status: "mastered", nextReviewDays: 1 });
+  });
+
+  it("keeps reviewing a finished set, and a slip there returns the next day", async () => {
+    const { store, set, attempt, masterBlock } = await newSet();
+    [0, 1, 2, 3].forEach(masterBlock);
+    const second = await wp.generateSet(store, "speed");
+    expect(second.ratingFloor).toBeGreaterThan(set.ratingFloor);
+    passDays(1);
+    expect(wp.dueReviews(store, "speed")).toHaveLength(200);
+    attempt(7, { correct: false });
+    expect(wp.dueReviews(store, "speed").some((r) => r.index === 7)).toBe(false);
+    passDays(1);
+    expect(wp.dueReviews(store, "speed").some((r) => r.index === 7)).toBe(true);
+  });
+
+  it("counts upcoming reviews by day", async () => {
+    const { store, attempt } = await newSet();
+    for (let i = 0; i < 12; i++) attempt(i);
+    expect(wp.reviewForecast(store, 3)).toEqual([0, 12, 0]);
+    passDays(2);
+    expect(wp.reviewForecast(store, 3)).toEqual([12, 0, 0]);
+  });
+});
+
+describe("fair scoring", () => {
+  it("gives no credit for a retry or a hint", async () => {
+    const { set, attempt } = await newSet();
+    attempt(0, { correct: false });
+    expect(attempt(0, { isRetry: true }).status).toBe("missed");
+    expect(attempt(1, { correct: false, usedHint: true }).status).toBe("missed");
+    expect(set.puzzles[0].attempts).toBe(1);
+  });
+});
+
+describe("time limit", () => {
+  it("puts slow solves back into practice when the limit is switched back on", async () => {
+    const { store, set, attempt } = await newSet();
+    wp.setMasteryRule(store, set.id, "anySolve");
+    expect(attempt(0, { solveTimeMs: SLOW }).status).toBe("mastered");
+    wp.setMasteryRule(store, set.id, "under10s");
+    expect(wp.nextIndex(set, 0)).toBe(0);
+  });
+});
+
+describe("difficulty", () => {
+  it("replaces only untouched puzzles", async () => {
+    const { store, set, attempt } = await newSet();
+    for (let i = 0; i < 20; i++) attempt(i, { correct: i % 4 === 0 });
+    expect(wp.difficultyAdvice(set)).toBe("easier");
+    const kept = set.puzzles.slice(0, 20).map((p) => p.id);
+    expect(await wp.shiftDifficulty(store, set.id, -100)).toBe(180);
+    const after = store.sets.find((s) => s.id === set.id)!;
+    expect(after.puzzles.slice(0, 20).map((p) => p.id)).toEqual(kept);
+    expect(after.puzzles.slice(20).every((p) => p.rating >= 1600 && p.rating <= 1800)).toBe(true);
+    expect(new Set(after.puzzles.map((p) => p.id)).size).toBe(200);
+    expect(wp.difficultyAdvice(after)).toBeNull();
+  });
+});
+
+describe("saved data", () => {
+  it("carries progress over from before blocks and reviews existed", async () => {
+    const { store } = await newSet();
+    const speed = store.sets[0];
+    speed.puzzles.forEach((p, i) => {
+      if (i < 60) Object.assign(p, { attempts: 1, solves: 1, bestTimeMs: FAST, lastAttemptAt: i });
+    });
+    const old = JSON.parse(JSON.stringify(store));
+    for (const s of old.sets) delete s.unlockedBlocks;
+    storage.setItem("ctt_woodpecker", JSON.stringify(old));
+
+    const loaded = wp.loadStore();
+    expect(wp.summarize(loaded.sets[0]).mastered).toBe(60);
+    expect(wp.unlockedBlocks(loaded.sets[0])).toBe(2);
+    expect(wp.reviewForecast(loaded, 4)).toEqual([20, 20, 20, 0]);
+  });
+
+  it("says so when the browser cannot save", async () => {
+    const { attempt } = await newSet();
+    expect(attempt(0).saved).toBe(true);
+    storage.full = true;
+    expect(attempt(1).saved).toBe(false);
+  });
+
+  it("does not build the same set twice from two tabs", async () => {
+    const a = wp.loadStore();
+    const b = wp.loadStore();
+    await Promise.all([wp.ensureActiveSets(a), wp.ensureActiveSets(b)]);
+    expect(wp.setsOfKind(wp.loadStore(), "speed")).toHaveLength(1);
+    expect(wp.defaultSet(b, "speed")!.id).toBe(wp.defaultSet(a, "speed")!.id);
+  });
+});

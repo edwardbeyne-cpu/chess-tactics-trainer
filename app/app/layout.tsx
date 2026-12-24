@@ -1,5 +1,5 @@
 import AppNav from "@/components/AppNav";
-import PersonalBootstrap from "@/components/PersonalBootstrap";
+import ProfileGate from "@/components/ProfileGate";
 
 export default function AppShellLayout({
   children,
@@ -10,7 +10,7 @@ export default function AppShellLayout({
     <div style={{ minHeight: "100vh", backgroundColor: "#0f0f1a" }}>
       <AppNav />
       <main style={{ padding: "clamp(0.5rem, 4vw, 2rem)" }}>
-        <PersonalBootstrap>{children}</PersonalBootstrap>
+        <ProfileGate>{children}</ProfileGate>
       </main>
     </div>
   );
