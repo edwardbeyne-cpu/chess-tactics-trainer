@@ -811,7 +811,8 @@ export async function fetchRecentGames(
       }
     }
 
-    if (allGames.length === 0 && failedMonths > 0) throw new Error("Chess.com did not return any games");
+    // Half a download would replace a good result with a misleading one.
+    if (allGames.length < 50 && failedMonths > 0) throw new Error("Chess.com did not return all the games");
     return allGames;
   }
 
@@ -1035,7 +1036,8 @@ export async function runGameAnalysis(
       const generated = missed
         .map((m, i) => buildPuzzleFromVerifiedMiss(m, i))
         .filter((p): p is NonNullable<typeof p> => p !== null);
-      if (generated.length > 0) {
+      // An existing Custom Puzzles drill keeps its puzzles until it is rebuilt there.
+      if (generated.length > 0 && !localStorage.getItem("ctt_custom_mastery_set")) {
         localStorage.setItem("ctt_custom_puzzles_generated", JSON.stringify(generated));
         localStorage.setItem("ctt_custom_queue", JSON.stringify(generated.map((p) => p.id)));
         dbg(`[CTT] Auto-built ${generated.length} own-game puzzles from verified misses`);

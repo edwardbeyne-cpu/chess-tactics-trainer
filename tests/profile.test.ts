@@ -52,6 +52,14 @@ describe("backup", () => {
     expect(parseBackup('{"format":"something-else","keys":{}}')).toBeNull();
   });
 
+  it("leaves out results it can rebuild when the backup is too big", () => {
+    const original = storage.setItem.bind(storage);
+    storage.setItem = (k, v) => { if (k === "ctt_game_analysis") throw new Error("QuotaExceededError"); original(k, v); };
+    const backup = parseBackup(JSON.stringify({ format: "ctt-full-backup", version: 1, exportedAt: "", keys: { ctt_game_analysis: "big", ctt_woodpecker: "mine" } }))!;
+    expect(restoreBackup(backup)).toBe(true);
+    expect(storage.getItem("ctt_woodpecker")).toBe("mine");
+  });
+
   it("puts everything back if the backup does not fit", () => {
     storage.setItem("ctt_a", "mine");
     const original = storage.setItem.bind(storage);

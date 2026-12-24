@@ -163,6 +163,11 @@ function scheduleBacklog(set: WoodpeckerSet): boolean {
 
 let lastSaveWorked = true;
 
+/** False while the browser is refusing to save: memory is then ahead of disk. */
+export function savingWorks(): boolean {
+  return lastSaveWorked;
+}
+
 /** Returns false when the browser refused to save (storage full or blocked). */
 export function saveStore(store: WoodpeckerStore): boolean {
   if (typeof window === "undefined") return false;

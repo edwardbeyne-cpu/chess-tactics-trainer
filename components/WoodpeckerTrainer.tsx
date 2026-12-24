@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { TacticBoard } from "@/components/TacticBoard";
 import StockfishAnalysis from "@/components/StockfishAnalysis";
 import { downloadFile, getDailyTargetSettings, recordActivityToday, updateTacticsRating } from "@/lib/storage";
@@ -11,7 +11,7 @@ import {
   BLOCK_SIZE, FAST_MS, MASTERY_MS, REVIEW_DAYS,
   addOwnGamePuzzles, blockCount, blockOf, blockPuzzles, defaultSet, deleteSet, difficultyAdvice, dueReviews, ensureActiveSets,
   generateSet, importOwnPuzzles, isDue, isLearned, loadStore, nextUp, practiceLeft, puzzleStatus, recordAttempt,
-  setMasteryRule, setRule, setsOfKind, shiftDifficulty, skipPuzzle, solvedToday, summarize, timeLimitRestartsReviews,
+  savingWorks, setMasteryRule, setRule, setsOfKind, shiftDifficulty, skipPuzzle, solvedToday, summarize, timeLimitRestartsReviews,
   unlockedBlocks,
   type AttemptOutcome, type MasteryRule, type NextUp, type PuzzleStatus, type SetKind, type WoodpeckerPuzzle,
   type WoodpeckerSet, type WoodpeckerStore,
@@ -181,7 +181,11 @@ function describe(o: AttemptOutcome, r: { correct: boolean; usedHint: boolean; i
   if (r.isRetry && r.usedHint) return { good: false, text: "Solved with a hint. You'll see it again for real." };
   if (r.isRetry) return { good: r.correct, text: r.correct ? "Solved on the retry. You'll see it again for real." : "Not that one either." };
   if (r.usedHint && !r.correct) return { good: false, text: "Solved with a hint. It comes back until you solve it alone." };
-  if (!r.correct) return { good: false, text: o.wasReview ? "Missed. Back into practice." : "Missed. It comes back this block." };
+  if (!r.correct) {
+    const back = o.nextReviewDays !== null ? `It comes back ${inDays(o.nextReviewDays)}.`
+      : o.wasReview ? "Back into practice." : "It comes back this block.";
+    return { good: false, text: `Missed. ${back}` };
+  }
   const t = seconds(r.ms);
   if (o.wasReview && o.status !== "mastered") return { good: false, text: `${t}. Right, but over 10s, so it goes back into practice.` };
   if (o.wasReview) return { good: true, text: o.nextReviewDays === null ? `${t}. Learned for good.` : `${t}. Next review ${inDays(o.nextReviewDays)}.` };
@@ -200,7 +204,6 @@ export default function WoodpeckerTrainer() {
   const [stoppedAt, setStoppedAt] = useState<number | null>(null);
   const [message, setMessage] = useState<{ good: boolean; text: string } | null>(null);
   const [opened, setOpened] = useState<number | null>(null);
-  const [saveFailed, setSaveFailed] = useState(false);
   const [studying, setStudying] = useState(false);
   const [tried, setTried] = useState<string[] | undefined>();
   const [shownBlock, setShownBlock] = useState<number | null>(null);
@@ -242,7 +245,7 @@ export default function WoodpeckerTrainer() {
     })();
 
     // Another tab saved progress: show it here too.
-    const onStorage = (e: StorageEvent) => { if (e.key === "ctt_woodpecker" && e.newValue) setStore(loadStore()); };
+    const onStorage = (e: StorageEvent) => { if (e.key === "ctt_woodpecker" && e.newValue && savingWorks()) setStore(loadStore()); };
     window.addEventListener("storage", onStorage);
     return () => {
       cancelled = true;
@@ -271,10 +274,13 @@ export default function WoodpeckerTrainer() {
     setShownBlock(null);
   }, []);
 
-  /** Always read the saved copy first, so a second tab is never overwritten. */
+  /**
+   * Always read the saved copy first, so a second tab is never overwritten.
+   * While saving fails, the copy in memory is the newer one.
+   */
   const latest = useCallback(
-    (): WoodpeckerStore => (saveFailed && store ? store : loadStore()),
-    [saveFailed, store]
+    (): WoodpeckerStore => (!savingWorks() && store ? store : loadStore()),
+    [store]
   );
 
   const serveNext = useCallback((s: WoodpeckerStore, setId: string | null) => {
@@ -305,7 +311,6 @@ export default function WoodpeckerTrainer() {
     const outcome = recordAttempt(s, { setId: current.setId, index: at, correct, usedHint, isRetry, solveTimeMs: ms });
     setStore(s);
     if (!outcome) return;
-    setSaveFailed(!outcome.saved);
     setMessage(describe(outcome, { correct, usedHint, isRetry, ms }));
 
     // Only first tries at rated puzzles say anything about strength.
@@ -446,8 +451,6 @@ export default function WoodpeckerTrainer() {
     setNotice(`Added ${plural(added, "missed chance")} from your latest games.`);
   }, [betweenSessions, analysis.phase, latest]);
 
-  const due = useMemo(() => (store && set ? dueReviews(store, set.kind).length : 0), [store, set]);
-
   // ── Render ──
   if (screen === "preparing" || screen === "building") {
     return <Preparing state={analysis} building={screen === "building"} onSkip={() => skipAnalysisRef.current()} />;
@@ -456,6 +459,8 @@ export default function WoodpeckerTrainer() {
     return <div style={{ textAlign: "center", color: "#94a3b8", paddingTop: "4rem" }}>Loading…</div>;
   }
 
+  const saveFailed = !savingWorks();
+  const due = dueReviews(store, set.kind).length;
   const rule = setRule(set);
   const sum = summarize(set);
   const openBlock = unlockedBlocks(set) - 1;
@@ -511,7 +516,7 @@ export default function WoodpeckerTrainer() {
           </h1>
           <p style={{ color: "#94a3b8", margin: "0 0 1rem", lineHeight: 1.55 }}>
             {due > 0 && upNext
-              ? `Puzzles you mastered, back to check they stuck.${left > 0 ? ` Then ${plural(left, "puzzle")} left to master in block ${openBlock + 1}.` : ""}`
+              ? `Puzzles you mastered, back to check they stuck.${left > 0 ? ` Then ${plural(left, "puzzle")} left to master.` : ""}`
               : upNext
               ? `${plural(left, "puzzle")} left to master. ${rule === "under10s" ? "Solve each one in under 10 seconds." : "Take as long as you need."}`
               : "Everything here is mastered or waiting for its next review."}
@@ -545,7 +550,7 @@ export default function WoodpeckerTrainer() {
         </div>
       )}
 
-      {!training && otherSet && otherDue > 0 && (
+      {(!training || !puzzle) && otherSet && otherDue > 0 && (
         <button style={{ ...QUIET, alignSelf: "flex-start", padding: "0.7rem 1.1rem" }} onClick={() => selectSet(otherSet.id)}>
           {otherKind === "calculation" ? plural(otherDue, "calculation review") : plural(otherDue, "speed review")} due
         </button>

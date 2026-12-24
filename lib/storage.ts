@@ -1183,7 +1183,7 @@ export function getTacticsRatingData(): TacticsRatingData {
 
 function saveTacticsRatingData(data: TacticsRatingData): void {
   if (typeof window === "undefined") return;
-  localStorage.setItem(TACTICS_RATING_KEY, JSON.stringify(data));
+  try { localStorage.setItem(TACTICS_RATING_KEY, JSON.stringify(data)); } catch { /* storage full */ }
 }
 
 /**
@@ -2332,7 +2332,7 @@ export function recordActivityToday(): void {
     log.push(today);
     // Keep last 90 days
     const trimmed = log.slice(-90);
-    localStorage.setItem(ACTIVITY_LOG_KEY, JSON.stringify(trimmed));
+    try { localStorage.setItem(ACTIVITY_LOG_KEY, JSON.stringify(trimmed)); } catch { /* storage full */ }
   }
 }
 

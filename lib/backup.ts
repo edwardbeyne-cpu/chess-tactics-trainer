@@ -30,9 +30,13 @@ export function parseBackup(text: string): FullBackup | null {
   }
 }
 
+/** Large results the app works out again by itself. */
+const REBUILDABLE = ["ctt_game_analysis", "ctt_threat_detection_game_puzzles", "ctt_analysis_debug"];
+
 /**
- * Replace everything saved here with the backup. If any of it does not fit,
- * the previous data is put back, so a failed restore never costs progress.
+ * Replace everything saved here with the backup. When it is too big, results
+ * that can be rebuilt are left out. If it still does not fit, the previous
+ * data is put back, so a failed restore never costs progress.
  */
 export function restoreBackup(backup: FullBackup): boolean {
   const before = JSON.parse(buildFullBackup()) as FullBackup;
@@ -40,11 +44,13 @@ export function restoreBackup(backup: FullBackup): boolean {
     localStorage.clear();
     for (const [key, value] of Object.entries(keys)) localStorage.setItem(key, value);
   };
-  try {
-    write(backup.keys);
-    return true;
-  } catch {
-    try { write(before.keys); } catch { /* it fitted a moment ago */ }
-    return false;
+  const essential = Object.fromEntries(Object.entries(backup.keys).filter(([k]) => !REBUILDABLE.includes(k)));
+  for (const keys of [backup.keys, essential]) {
+    try {
+      write(keys);
+      return true;
+    } catch { /* try the smaller one */ }
   }
+  try { write(before.keys); } catch { /* it fitted a moment ago */ }
+  return false;
 }

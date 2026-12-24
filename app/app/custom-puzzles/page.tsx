@@ -93,12 +93,12 @@ function CustomPuzzlesContent() {
         <div style={{ display: "flex", justifyContent: "center" }}>
           <HelpModal title="How Custom Puzzles Works">
             <HelpBulletList items={[
-              "Connect your Chess.com or Lichess account (no sign-in required — uses public APIs)",
+              "It uses the Chess.com account you signed in with",
               "We analyze your last 50 games to find tactical patterns you miss most",
               "A custom puzzle queue is built from your weakest patterns",
               "Train specifically on your weaknesses — not random puzzles",
               "Re-analyze anytime to refresh with your latest games",
-              "Analysis uses heuristic pattern detection (Stockfish integration coming soon)",
+              "Stockfish checks every move to find them",
             ]} />
           </HelpModal>
         </div>

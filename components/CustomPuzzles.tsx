@@ -647,7 +647,6 @@ async function buildCustomQueue(
 function ConnectState({ onAnalyze }: { onAnalyze: () => void }) {
   return (
     <div style={{ maxWidth: '520px', margin: '2rem auto', backgroundColor: '#13132b', border: '1px solid #2e3a5c', borderRadius: '16px', padding: '1.75rem' }}>
-      <h1 style={{ color: '#e2e8f0', fontSize: '1.4rem', fontWeight: 800, margin: '0 0 0.5rem' }}>Custom Puzzles</h1>
       <p style={{ color: '#94a3b8', lineHeight: 1.55, margin: '0 0 1.25rem' }}>
         A separate drill made only of chances you missed in your own games. Training already mixes these into your set.
       </p>
@@ -1712,12 +1711,7 @@ export default function CustomPuzzles({ onTrainingStateChange }: CustomPuzzlesPr
     setAnalysis(null);
     setMasteryProgress(defaultCustomMastery());
     setPageState('connect');
-    try {
-      localStorage.removeItem(CUSTOM_ANALYSIS_KEY);
-      localStorage.removeItem(CUSTOM_QUEUE_KEY);
-      localStorage.removeItem(CUSTOM_GENERATED_PUZZLES_KEY);
-      localStorage.removeItem(CUSTOM_MASTERY_SET_KEY);
-    } catch { /**/ }
+    // The saved drill stays until a new one is built, so a failed check loses nothing.
   }, []);
 
   const handleStartTraining = useCallback(() => {

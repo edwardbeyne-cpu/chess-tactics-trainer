@@ -27,6 +27,7 @@ const HEARTBEAT_STALE_MS = 15_000;
 const REFRESH_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 const RETRY_AFTER_MS = 60 * 60 * 1000;
 const ATTEMPT_KEY = "ctt_last_auto_analysis";
+const ATTEMPT_VERSION_KEY = "ctt_last_auto_analysis_version";
 
 let state: AnalysisState = { phase: "idle" };
 let inflight: { username: string; promise: Promise<boolean> } | null = null;
@@ -86,7 +87,10 @@ export function startAnalysis(username: string): Promise<boolean> {
       }
     }
     setState({ phase: "fetching" });
-    try { localStorage.setItem(ATTEMPT_KEY, String(Date.now())); } catch { /* quota */ }
+    try {
+      localStorage.setItem(ATTEMPT_KEY, String(Date.now()));
+      localStorage.setItem(ATTEMPT_VERSION_KEY, String(ANALYSIS_VERSION));
+    } catch { /* quota */ }
     const ok = await runGameAnalysis(username, "chesscom", setState);
     const noGames = !ok && localStorage.getItem("ctt_analysis_status") === "empty";
     setState({ phase: ok ? "done" : noGames ? "empty" : "failed" });
@@ -108,8 +112,8 @@ export function refreshAnalysisIfStale(username: string): void {
   const age = existing ? Date.now() - Date.parse(existing.analyzedAt) : Infinity;
   if (existing && age < REFRESH_AFTER_MS) return;
   const lastTry = Number(localStorage.getItem(ATTEMPT_KEY) ?? 0);
-  // An old-format result never blocks: it should be replaced right away.
-  const hasOldFormat = !existing && localStorage.getItem("ctt_game_analysis") !== null;
-  if (!hasOldFormat && Date.now() - lastTry < RETRY_AFTER_MS) return;
+  // The first try with a new method starts right away. Later ones wait their turn.
+  const triedThisVersion = localStorage.getItem(ATTEMPT_VERSION_KEY) === String(ANALYSIS_VERSION);
+  if (triedThisVersion && Date.now() - lastTry < RETRY_AFTER_MS) return;
   void startAnalysis(username);
 }
