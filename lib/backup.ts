@@ -7,14 +7,25 @@ interface FullBackup {
   keys: Record<string, string>;
 }
 
-/** `unsaved` replaces saved values, for progress the browser refused to store. */
-export function buildFullBackup(unsaved: Record<string, string> = {}): string {
+/**
+ * The link to the player's other devices. Whoever has it can change the
+ * progress, so it never goes into a file that may be sent around.
+ */
+const PRIVATE_PREFIX = "ctt_sync_";
+
+function everythingSaved(): Record<string, string> {
   const keys: Record<string, string> = {};
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
     const value = key === null ? null : localStorage.getItem(key);
     if (key !== null && value !== null) keys[key] = value;
   }
+  return keys;
+}
+
+/** `unsaved` replaces saved values, for progress the browser refused to store. */
+export function buildFullBackup(unsaved: Record<string, string> = {}): string {
+  const keys = Object.fromEntries(Object.entries(everythingSaved()).filter(([k]) => !k.startsWith(PRIVATE_PREFIX)));
   const backup: FullBackup = { format: "ctt-full-backup", version: 1, exportedAt: new Date().toISOString(), keys: { ...keys, ...unsaved } };
   return JSON.stringify(backup, null, 2);
 }
@@ -37,20 +48,24 @@ const REBUILDABLE = ["ctt_game_analysis", "ctt_threat_detection_game_puzzles", "
  * Replace everything saved here with the backup. When it is too big, results
  * that can be rebuilt are left out. If it still does not fit, the previous
  * data is put back, so a failed restore never costs progress.
+ *
+ * A device that was linked to others is not linked any more afterwards:
+ * syncing would at once bring back the newer data the player is replacing.
  */
 export function restoreBackup(backup: FullBackup): boolean {
-  const before = JSON.parse(buildFullBackup()) as FullBackup;
+  const before = everythingSaved();
   const write = (keys: Record<string, string>) => {
     localStorage.clear();
     for (const [key, value] of Object.entries(keys)) localStorage.setItem(key, value);
   };
-  const essential = Object.fromEntries(Object.entries(backup.keys).filter(([k]) => !REBUILDABLE.includes(k)));
-  for (const keys of [backup.keys, essential]) {
+  const wanted = Object.fromEntries(Object.entries(backup.keys).filter(([k]) => !k.startsWith(PRIVATE_PREFIX)));
+  const essential = Object.fromEntries(Object.entries(wanted).filter(([k]) => !REBUILDABLE.includes(k)));
+  for (const keys of [wanted, essential]) {
     try {
       write(keys);
       return true;
     } catch { /* try the smaller one */ }
   }
-  try { write(before.keys); } catch { /* it fitted a moment ago */ }
+  try { write(before); } catch { /* it fitted a moment ago */ }
   return false;
 }

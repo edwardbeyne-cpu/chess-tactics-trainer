@@ -20,6 +20,25 @@ You can start editing the page by modifying `app/page.tsx`. The page auto-update
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
+## Device sync
+
+Lets one player train on several devices with the same progress. Off unless the site is built with `NEXT_PUBLIC_SYNC=1`.
+
+Locally, with a server that keeps everything in memory:
+
+```bash
+npm run sync:dev
+NEXT_PUBLIC_SYNC=1 SYNC_DEV_API=http://127.0.0.1:4320 npm run dev
+```
+
+In production the browser calls `/api/sync/*` on the site's own address. `server/sync/lambda.ts` is the Lambda entry point (it needs bundling) and expects:
+
+- `SYNC_TABLE`: a DynamoDB table with string keys `pk` and `sk`, and time to live on `forgetAt`. The function needs `GetItem`, `BatchGetItem`, `PutItem`, `UpdateItem` and `DeleteItem` on it.
+- `SYNC_BEHIND_CLOUDFRONT=1` only if nothing but CloudFront can reach the function, with `CloudFront-Viewer-Address` forwarded.
+- A path in front of it that allows POST, does not cache, and passes on the headers `X-Sync-Secret`, `Content-Encoding` and `Accept-Encoding`. Do not log `X-Sync-Secret`.
+
+The rules for combining two devices are in `lib/sync/merge.ts`. After changing them, run `SYNC_SEEDS=40 npx vitest run tests/sync-devices.test.ts`.
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:
