@@ -322,19 +322,25 @@ await check("www: trained on in an old www tab after the move, that is kept too"
 });
 
 await check("www: a browser that is full to the last byte", async (visitor) => {
+  // Compared by digest inside the page: megabytes do not fit through the debugger.
+  const digest = "[...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(Object.entries(localStorage).sort()))))].join()";
+  const blank = async (origin, script) => {
+    const page = await visitor.open(`${origin}/manifest.json`);
+    await page.until("document.readyState === 'complete'", "a blank page");
+    const result = await page.js(script);
+    await page.close();
+    return result;
+  };
   await seed(visitor, WWW, progress(11));
-  const fill = await visitor.open(`${WWW}/manifest.json`);
-  await fill.until("document.readyState === 'complete'", "a blank page");
-  const size = await fill.js("let part='x'.repeat(1<<20), all=''; while (part) { try { localStorage.ctt_big = all + part; all += part; } catch { part = part.slice(part.length / 2 + 0.5); } } return all.length");
-  await fill.close();
-  const before = await saved(visitor, WWW);
+  const [size, before] = await blank(WWW, `let size = 0; for (let part = 1 << 20; part >= 1;) { try { localStorage.ctt_big = 'x'.repeat(size + part); size += part; } catch { part = Math.floor(part / 2); } } return [size, ${digest}]`);
   const page = await visitor.open(`${WWW}/app/training-plan`);
-  await page.until(`location.origin === '${HOME}' && ${settled} && ${MASTERED} === 11`, "the move", 40_000);
-  same(await page.js("return localStorage.ctt_big?.length"), size, "the big entry");
-  same(await saved(visitor, WWW), before, "data left on www");
-  await page.go(`${WWW}/app/training-plan`); // there was no room for www's note, so it is sent again
+  await page.until(`location.origin === '${HOME}' && ${settled}`, "the move", 40_000);
+  same(await page.js(`return [${MASTERED}, localStorage.ctt_big?.length]`), [11, size], "arrived");
+  same(await blank(WWW, `return ${digest}`), before, "data left on www");
+  // There was no room for www's own note, so it is sent again and must be recognised.
+  await page.go(`${WWW}/app/training-plan`);
   await page.until(`location.origin === '${HOME}' && ${settled}`, "a second visit", 40_000);
-  same((await page.js(`return ${COPIES}`)).length, 1, "copies");
+  same(await page.js(`return (await ${COPIES}).length`), 1, "copies");
   return `${(size / 1e6).toFixed(1)} million characters`;
 });
 

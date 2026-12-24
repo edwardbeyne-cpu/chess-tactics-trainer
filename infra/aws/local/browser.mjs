@@ -55,6 +55,8 @@ export async function openInternet(hosts) {
     const m = JSON.parse(data);
     if (m.id) { waiting.get(m.id)?.(m); waiting.delete(m.id); } else sessions.get(m.sessionId)?.(m);
   };
+  // For example after an answer over Node's message size limit. Fail rather than wait forever.
+  socket.onclose = () => { for (const answer of waiting.values()) answer({ error: { message: "lost the connection to Chrome" } }); };
   const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
     const id = ++nextId;
     waiting.set(id, (m) => (m.error ? reject(new Error(`${method}: ${m.error.message}`)) : resolve(m.result)));
