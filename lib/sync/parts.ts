@@ -1,11 +1,10 @@
 /** Turns a document into the parts that are sent and stored, and back. */
 
-import type { DrillEntry } from "@/lib/drill-log";
 import type { StoredGameAnalysis } from "@/lib/game-analysis";
 import { masteredWithoutLimit, setRule, type WoodpeckerPuzzle, type WoodpeckerSet } from "@/lib/woodpecker";
 import {
-  drillsPart, isDrillsPart, isValidPart, parseSetPart, setPart, SYNC_VERSION,
-  type FixedPuzzle, type LayoutPart, type MetaPart, type PartKey, type ProgressPart, type ProgressRow, type SyncDoc,
+  isValidPart, LOG_NAMES, logOf, logPart, parseSetPart, setPart, SYNC_VERSION,
+  type FixedPuzzle, type LayoutPart, type LogName, type Logs, type MetaPart, type PartKey, type ProgressPart, type ProgressRow, type SyncDoc,
 } from "./schema";
 
 /** JSON text by part. The same document always gives the same text. */
@@ -90,12 +89,14 @@ export function toParts(doc: SyncDoc): Parts {
   };
   const parts: Parts = new Map([["meta", JSON.stringify(meta)]]);
   if (doc.analysis) parts.set("analysis", JSON.stringify(doc.analysis));
-  const months = new Map<PartKey, DrillEntry[]>();
-  for (const e of doc.drills) {
-    const key = drillsPart(e[0]);
-    const month = months.get(key);
-    if (month) month.push(e);
-    else months.set(key, [e]);
+  const months = new Map<PartKey, Array<Logs[LogName]>>();
+  for (const name of LOG_NAMES) {
+    for (const e of doc[name]) {
+      const key = logPart(name, e[0]);
+      const month = months.get(key);
+      if (month) month.push(e);
+      else months.set(key, [e]);
+    }
   }
   for (const [key, entries] of months) parts.set(key, JSON.stringify(entries));
   for (const set of doc.sets) {
@@ -136,6 +137,8 @@ export function fromParts(parts: Parts, now: number): SyncDoc {
     if (!isValidPart(key, value, now)) throw new UnreadableData(key.split(":")[0]);
     return value as T;
   };
+  const readLog = <N extends LogName>(name: N) =>
+    [...parts.keys()].filter((key) => logOf(key) === name).sort().flatMap((key) => read<Array<Logs[N]>>(key));
   const meta = read<MetaPart>("meta");
   const sets: WoodpeckerSet[] = [];
   for (const key of parts.keys()) {
@@ -147,7 +150,8 @@ export function fromParts(parts: Parts, now: number): SyncDoc {
     epoch: meta.epoch, deletedSets: meta.deletedSets, solved: meta.solved, level: meta.level, settings: meta.settings,
     sets: sets.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1)),
     analysis: parts.has("analysis") ? read<StoredGameAnalysis>("analysis") : null,
-    drills: [...parts.keys()].filter(isDrillsPart).sort().flatMap((key) => read<DrillEntry[]>(key)),
+    drills: readLog("drills"),
+    moments: readLog("moments"),
   };
 }
 

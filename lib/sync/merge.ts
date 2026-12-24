@@ -11,17 +11,16 @@
  * one fixed order, and nothing depends on "ours" or "theirs".
  */
 
-import type { DrillEntry } from "@/lib/drill-log";
 import type { StoredGameAnalysis } from "@/lib/game-analysis";
 import type { TacticsRatingData } from "@/lib/storage";
 import type { CoveredPuzzle, WoodpeckerPuzzle, WoodpeckerSet } from "@/lib/woodpecker";
-import type { Epoch, SettingKey, Stamped, SyncDoc } from "./schema";
+import type { Epoch, LogName, Logs, SettingKey, Stamped, SyncDoc } from "./schema";
 
 export const NO_EPOCH: Epoch = { at: 0, id: "" };
 const RATING_HISTORY_DAYS = 365;
 
 export function emptyDoc(): SyncDoc {
-  return { epoch: NO_EPOCH, sets: [], deletedSets: {}, solved: {}, level: null, settings: {}, analysis: null, drills: [] };
+  return { epoch: NO_EPOCH, sets: [], deletedSets: {}, solved: {}, level: null, settings: {}, analysis: null, drills: [], moments: [] };
 }
 
 // ── Orders ──────────────────────────────────────────────────────────────────
@@ -210,17 +209,17 @@ function mergeAnalysis(a: StoredGameAnalysis | null, b: StoredGameAnalysis | nul
 }
 
 /** Everything both have, once. Two attempts are the same only when all of it is. */
-export function mergeDrills(a: DrillEntry[], b: DrillEntry[]): DrillEntry[] {
+export function mergeLogs<E extends Logs[LogName]>(a: E[], b: E[]): E[] {
   if (a.length === 0 || b.length === 0) return a.length ? a : b;
   const all = new Map([...a, ...b].map((e) => [JSON.stringify(e), e]));
   return [...all].sort(([x, ex], [y, ey]) => ex[0] - ey[0] || byText(x, y)).map(([, e]) => e);
 }
 
 export function mergeDocs(a: SyncDoc, b: SyncDoc): SyncDoc {
-  const drills = mergeDrills(a.drills, b.drills);
+  const logs = { drills: mergeLogs(a.drills, b.drills), moments: mergeLogs(a.moments, b.moments) };
   const epoch = compareEpoch(a.epoch, b.epoch);
-  // Only the sets are a matter of one side or the other. Drill attempts add up in any case.
-  if (epoch !== 0) return { ...(epoch > 0 ? a : b), drills };
+  // Only the sets are a matter of one side or the other. Attempts at drills and moments add up in any case.
+  if (epoch !== 0) return { ...(epoch > 0 ? a : b), ...logs };
 
   const deletedSets = mergeCounts(a.deletedSets, b.deletedSets);
   const sets = new Map<string, WoodpeckerSet>();
@@ -241,6 +240,6 @@ export function mergeDocs(a: SyncDoc, b: SyncDoc): SyncDoc {
     level: mergeLevel(a.level, b.level),
     settings: mergeSettings(a.settings, b.settings),
     analysis: mergeAnalysis(a.analysis, b.analysis),
-    drills,
+    ...logs,
   };
 }

@@ -19,7 +19,7 @@ import {
 } from "./local";
 import { emptyDoc, mergeDocs } from "./merge";
 import { fromParts, sameParts, toParts, UnreadableData, type Parts } from "./parts";
-import { isValidPart, parseSetPart, type SyncDoc } from "./schema";
+import { isPartKey, isValidPart, parseSetPart, type SyncDoc } from "./schema";
 
 const TICK_MS = 2_500;
 const MAX_ROUNDS = 25;
@@ -336,7 +336,8 @@ export class SyncEngine {
       const group = parseSetPart(key)?.setId ?? key;
       groups.set(group, [...(groups.get(group) ?? []), key]);
     }
-    const drop = [...known.keys()].filter((key) => !parts.has(key));
+    // Something this version doesn't know was put there by a newer one. It is not ours to remove.
+    const drop = [...known.keys()].filter((key) => !parts.has(key) && isPartKey(key));
     if (groups.size === 0 && drop.length === 0) return null;
 
     const put: Parts = new Map();

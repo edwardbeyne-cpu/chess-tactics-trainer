@@ -12,6 +12,7 @@
 
 import type { DrillEntry } from "@/lib/drill-log";
 import type { StoredGameAnalysis } from "@/lib/game-analysis";
+import type { Attempt } from "@/lib/moment-log";
 import type { TacticsRatingData } from "@/lib/storage";
 import type { WoodpeckerPuzzle, WoodpeckerSet } from "@/lib/woodpecker";
 
@@ -51,13 +52,20 @@ export interface SyncDoc {
   analysis: StoredGameAnalysis | null;
   /** Every drill attempt of every device, in order. Entries are only ever added. */
   drills: DrillEntry[];
+  /** The same for the moments of My Games. What the engine found there is not shared: each device can find it. */
+  moments: Attempt[];
 }
+
+/** The lists that only grow, and what one entry of each is. */
+export interface Logs { drills: DrillEntry; moments: Attempt }
+export type LogName = keyof Logs;
+export const LOG_NAMES: readonly LogName[] = ["drills", "moments"];
 
 /**
  * On the wire a document is split into parts, so that solving one puzzle
  * uploads a few kilobytes and not the whole history: "meta", "analysis", and
  * for every set a "layout" (the puzzles) and a "progress" (what was done).
- * Drill attempts travel by month, "drills:2026-12".
+ * Attempts at drills and at moments travel by month, "drills:2026-12".
  */
 export type PartKey = string;
 
@@ -113,7 +121,7 @@ export const LIMITS = {
   puzzlesPerSet: 5000,
   /** One part, as JSON text. */
   partChars: 4_000_000,
-  drillsPerMonth: 50_000,
+  attemptsPerMonth: 50_000,
 };
 
 // ── Checks ──────────────────────────────────────────────────────────────────
@@ -149,6 +157,8 @@ const DEVICE_ID = /^d_[\w-]{8,40}$/;
 const DAY = /^\d{4}-\d\d-\d\d$/;
 const FEN = /^[pnbrqkPNBRQK1-8/]{15,80} [wb] (-|[KQkq]{1,4}) (-|[a-h][1-8]) \d{1,4} \d{1,4}$/;
 const UCI = /^[a-h][1-8][a-h][1-8][qrbn]?$/;
+/** The game and the move, "live/123456789:42". */
+const MOMENT_ID = /^[\w./:-]+:\d{1,4}$/;
 
 const DAY_MS = 86_400_000;
 
@@ -232,10 +242,15 @@ function checksAt(now: number, ahead: number) {
     }), 2000),
   });
 
-  const entry = [past, text(40, /^[A-Za-z\d]+$/), text(20, /^\w+$/), rating, oneOf(0, 1), ms, optional(rating)];
-  const drills = list((v) => Array.isArray(v) && v.length >= 6 && v.length <= 7 && entry.every((check, i) => check(v[i])), LIMITS.drillsPerMonth);
+  const log = (fields: Check[], shortest = fields.length) => list(
+    (v) => Array.isArray(v) && v.length >= shortest && v.length <= fields.length && fields.every((check, i) => check(v[i])), LIMITS.attemptsPerMonth,
+  );
+  const logs: Record<LogName, Check> = {
+    drills: log([past, text(40, /^[A-Za-z\d]+$/), text(20, /^\w+$/), rating, oneOf(0, 1), ms, optional(rating)], 6),
+    moments: log([past, text(120, MOMENT_ID), oneOf(0, 1), ms]),
+  };
 
-  return { meta, analysis, layout, progress, level, drills };
+  return { meta, analysis, layout, progress, level, logs };
 }
 
 export function isValidLevel(level: unknown, now: number): boolean {
@@ -255,9 +270,9 @@ function isValidSetting(key: SettingKey, value: string): boolean {
 }
 
 /** The entries that would be accepted. One damaged entry must not keep back the rest. */
-export function validDrills(entries: DrillEntry[], now: number): DrillEntry[] {
-  const { drills } = checksAt(now, DAY_MS);
-  return entries.filter((e) => drills([e]) && e[0] > 0);
+export function validEntries<N extends LogName>(name: N, entries: Array<Logs[N]>, now: number): Array<Logs[N]> {
+  const check = checksAt(now, DAY_MS).logs[name];
+  return entries.filter((e) => check([e]) && e[0] > 0);
 }
 
 export function settingIsValid(key: SettingKey, value: string): boolean {
@@ -275,11 +290,15 @@ export function parseSetPart(key: string): { half: "layout" | "progress"; setId:
 }
 
 /** The month in UTC, so that every device puts an attempt in the same part. */
-export const drillsPart = (at: number): PartKey => `drills:${new Date(at).toISOString().slice(0, 7)}`;
-export const isDrillsPart = (key: string): boolean => /^drills:\d{4}-\d\d$/.test(key);
+export const logPart = (name: LogName, at: number): PartKey => `${name}:${new Date(at).toISOString().slice(0, 7)}`;
+/** Which list a part like "drills:2026-12" belongs to; null for every other part. */
+export function logOf(key: string): LogName | null {
+  const [name, month, ...rest] = key.split(":");
+  return rest.length === 0 && /^\d{4}-\d\d$/.test(month ?? "") && (LOG_NAMES as readonly string[]).includes(name) ? name as LogName : null;
+}
 
 export function isPartKey(key: string): boolean {
-  return key === "meta" || key === "analysis" || isDrillsPart(key) || parseSetPart(key) !== null;
+  return key === "meta" || key === "analysis" || logOf(key) !== null || parseSetPart(key) !== null;
 }
 
 /**
@@ -290,7 +309,8 @@ export function isValidPart(key: string, value: unknown, now: number, ahead = DA
   const checks = checksAt(now, ahead);
   if (key === "meta") return checks.meta(value);
   if (key === "analysis") return checks.analysis(value);
-  if (isDrillsPart(key)) return checks.drills(value) && (value as DrillEntry[]).every((e) => drillsPart(e[0]) === key);
+  const log = logOf(key);
+  if (log) return checks.logs[log](value) && (value as Array<Logs[LogName]>).every((e) => logPart(log, e[0]) === key);
   const part = parseSetPart(key);
   if (!part) return false;
   if (part.half === "progress") {

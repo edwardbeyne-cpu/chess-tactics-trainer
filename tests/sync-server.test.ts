@@ -95,6 +95,15 @@ describe.each(stores)("sync server with %s", (_, makeStore) => {
     expect(Object.keys((await me.pull()).body.parts)).toEqual(["meta"]);
   });
 
+  it("never removes attempts, whatever an older version of the app asks for", async () => {
+    const { me } = setup();
+    await me.create();
+    const attempts = { "drills:2026-12": [[NOW, "fork", "abc", 1300, 1, 5000]], "moments:2026-12": [[NOW, "live/123456:42", 1, 5000]] };
+    await me.push(0, { meta: meta(), ...attempts });
+    expect((await me.push(1, { meta: meta(2) }, ["moments:2026-12", "drills:2026-12"])).body).toEqual({ rev: 2, now: NOW });
+    expect((await me.pull()).body.parts).toEqual({ meta: meta(2), ...attempts });
+  });
+
   it("needs the right secret, and gives the same answer for a wrong one and an unknown profile", async () => {
     const { handle, me } = setup();
     await me.create();
@@ -152,6 +161,10 @@ describe.each(stores)("sync server with %s", (_, makeStore) => {
       ["setting from the future", { meta: { ...meta(), settings: { ctt_board_theme: { at: NOW + 3_600_000, value: "blue" } } } }],
       ["too many puzzles", set(layout("x", 5001))],
       ["not a number", set(layout(), { ...progress(), cursor: "0" })],
+      ["markup in a moment", { meta: meta(), "moments:2026-12": [[NOW, "<b>:1", 1, 5000]] }],
+      ["moment attempt with a field too many", { meta: meta(), "moments:2026-12": [[NOW, "live/1:1", 1, 5000, 1]] }],
+      ["moment attempt in the wrong month", { meta: meta(), "moments:2026-11": [[NOW, "live/1:1", 1, 5000]] }],
+      ["moment attempt from the future", { meta: meta(), "moments:2026-12": [[NOW + 3_600_000, "live/1:1", 1, 5000]] }],
     ];
     for (const [why, put] of bad) expect((await me.push(0, put)).status, why).toBe(400);
     expect((await me.push(0, { meta: meta() }, ["../x"])).status).toBe(400);

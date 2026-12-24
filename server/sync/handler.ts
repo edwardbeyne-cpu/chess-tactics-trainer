@@ -16,7 +16,7 @@
 
 import { createHash, timingSafeEqual } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { isCompletePartList, isPartKey, isValidPart, LIMITS, MAX_AHEAD_MS } from "../../lib/sync/schema.ts";
+import { isCompletePartList, isPartKey, isValidPart, LIMITS, logOf, MAX_AHEAD_MS } from "../../lib/sync/schema.ts";
 import { TooLarge, type Blobs, type PartInfo, type Profile, type SyncStore } from "./store.ts";
 
 const ROUTE = /^\/api\/sync\/profiles(?:\/([\w-]{22})\/(pull|push|secret))?\/?$/;
@@ -177,7 +177,9 @@ export function createSyncHandler({ store, now = Date.now, limits: custom }: Han
     if (base !== profile.rev) throw new Refusal("conflict");
 
     const parts: Record<string, PartInfo> = { ...profile.parts };
-    for (const key of drop as string[]) delete parts[key];
+    // Attempts are only ever added. A page that has been open since before a kind of
+    // attempt existed doesn't know those parts, and asks to remove them.
+    for (const key of drop as string[]) if (!logOf(key)) delete parts[key];
     const blobs: Blobs = new Map();
     for (const [key, value] of changed) {
       if (!isPartKey(key) || !isValidPart(key, value, now(), MAX_AHEAD_MS)) throw new Refusal("invalid");

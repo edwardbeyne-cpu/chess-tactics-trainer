@@ -1,9 +1,12 @@
 /** Several devices, each with its own storage and engine, against the real server code. */
+import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeStorage } from "./browser-stub";
 import { buildFullBackup, parseBackup, restoreBackup } from "@/lib/backup";
 import { loadDrills, recordDrill } from "@/lib/drill-log";
 import { drillStats } from "@/lib/drills";
+import { loadAttempts, recordAttempt } from "@/lib/moment-log";
+import { standings } from "@/lib/moment-practice";
 import { getTacticsRatingData, updateTacticsRating } from "@/lib/storage";
 import { SyncEngine } from "@/lib/sync/engine";
 import { linkUrl, parseLink } from "@/lib/sync/link";
@@ -89,6 +92,9 @@ class Device {
     }
   }
   get drills() { return this.on(() => loadDrills().log); }
+
+  redo(id: string, clean = true) { pass(1); this.on(() => recordAttempt(id, clean, 5000)); }
+  get moments() { return this.on(loadAttempts); }
 
   async share() {
     await this.on(() => turnOn(this.engine));
@@ -1046,5 +1052,104 @@ describe("drills", () => {
     const changed = before.filter(([key, part]) => after[key].hash !== part.hash).map(([key]) => key);
     expect(before.map(([key]) => key).filter((k) => k.startsWith("drills:")).sort()).toEqual(["drills:2026-12", "drills:2027-01"]);
     expect(changed).toEqual(["drills:2027-01"]);
+  });
+});
+
+describe("moments from My Games", () => {
+  it("add up across devices, so that all of them agree on what is due", async () => {
+    const laptop = await new Device().build();
+    laptop.redo("live/101:24");
+    laptop.redo("live/102:7", false);
+    await laptop.share();
+    const phone = new Device();
+    await phone.join(laptop);
+    expect(phone.moments).toHaveLength(2);
+
+    laptop.online = phone.online = false;
+    pass(24 * 3600);
+    phone.redo("live/101:24");
+    laptop.redo("live/102:7");
+    laptop.redo("daily/9:61");
+    await laptop.sync(); await phone.sync();
+    laptop.online = phone.online = true;
+    await laptop.sync(); await phone.sync(); await laptop.sync();
+
+    expect(laptop.moments).toHaveLength(5);
+    expect(phone.moments).toEqual(laptop.moments);
+    expect(standings(phone.moments)).toEqual(standings(laptop.moments));
+    expect(standings(phone.moments).get("live/101:24")).toMatchObject({ stage: 1 });
+  });
+
+  it.each<["here" | "shared"]>([["here"], ["shared"]])("are never the price of choosing a side (keeping %s)", async (keep) => {
+    const laptop = await new Device().build();
+    laptop.train(10);
+    laptop.redo("live/1:10");
+    await laptop.share();
+    const phone = await new Device().build();
+    phone.train(5);
+    phone.redo("live/2:20");
+    expect((await phone.join(laptop, keep)).plan).toBe("ask");
+    await laptop.sync(); await phone.sync();
+    expect(laptop.moments.map((a) => a[1])).toEqual(["live/1:10", "live/2:20"]);
+    expect(phone.moments).toEqual(laptop.moments);
+  });
+
+  it("done before a device has any set come along when it joins", async () => {
+    const laptop = await new Device().build();
+    laptop.train(3);
+    await laptop.share();
+    const phone = new Device();
+    phone.storage.setItem("ctt_custom_username", "tester");
+    phone.redo("live/1:10");
+    expect((await phone.join(laptop)).plan).toBe("take");
+    await laptop.sync();
+    expect(laptop.moments).toHaveLength(1);
+  });
+
+  it("from a clock that was hours ahead are dated now, in their order", async () => {
+    const laptop = await new Device().build();
+    await laptop.share();
+    await withClock(5 * HOUR, () => { laptop.redo("live/1:10", false); laptop.redo("live/1:10"); });
+    laptop.redo("live/2:20");
+    expect(await laptop.sync()).toBe("ok");
+    expect(laptop.moments.map((a) => [a[1], a[2]])).toEqual([["live/1:10", 0], ["live/1:10", 1], ["live/2:20", 1]]);
+    expect(Math.max(...laptop.moments.map((a) => a[0]))).toBeLessThan(Date.now() + MINUTE);
+  });
+
+  it("with a damaged entry do not stop the rest", async () => {
+    const laptop = await new Device().build();
+    laptop.redo("live/1:10");
+    const saved = JSON.parse(laptop.storage.getItem("ctt_moment_log")!);
+    laptop.storage.setItem("ctt_moment_log", JSON.stringify({ ...saved, log: [["x"], null, ...saved.log, [1, "<b>", 1, 5], [2, "live/1:10", 1, null]] }));
+    await laptop.share();
+    expect(laptop.phase).toBe("ok");
+    const phone = new Device();
+    await phone.join(laptop);
+    expect(phone.moments).toHaveLength(1);
+  });
+
+  it("only sends the attempts, not the list of moments the engine found", async () => {
+    const laptop = await new Device().build();
+    laptop.storage.setItem("ctt_moments", JSON.stringify({ version: 1, username: "tester", games: [] }));
+    laptop.redo("live/1:10");
+    await laptop.share();
+    const { parts } = (await serverStore.read(laptop.on(() => readLink()!.profile)))!;
+    expect(Object.keys(parts).filter((k) => k.startsWith("moment"))).toEqual(["moments:2026-12"]);
+  });
+});
+
+describe("two versions of the app at once", () => {
+  it("leave alone what only the newer one knows", async () => {
+    const { laptop, phone } = await pair();
+    const id = laptop.on(() => readLink()!.profile);
+    const from = (await serverStore.read(id))!;
+    const future = { ...from.parts, "ideas:2027-01": { hash: "x", size: 2 } };
+    await serverStore.write(id, { from, parts: future, put: new Map([["ideas:2027-01", gzipSync("[]")]]), now: Date.now() });
+    phone.train(2);
+    expect(await phone.sync()).toBe("ok");
+    laptop.reload();
+    expect(await laptop.sync()).toBe("ok");
+    expect(mastered(laptop)).toBe(12);
+    expect((await serverStore.read(id))!.parts).toHaveProperty("ideas:2027-01");
   });
 });

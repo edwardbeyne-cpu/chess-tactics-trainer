@@ -7,13 +7,17 @@
 
 import type { StoredGameAnalysis } from "@/lib/game-analysis";
 import { buildFullBackup } from "@/lib/backup";
-import { DRILLS_KEY, loadDrills, type DrillEntry } from "@/lib/drill-log";
+import { DRILLS_KEY, loadDrills } from "@/lib/drill-log";
+import { loadAttempts, MOMENT_LOG_KEY } from "@/lib/moment-log";
 import { adoptPlayer } from "@/lib/profile";
 import type { TacticsRatingData } from "@/lib/storage";
 import { loadStore, saveStore, type WoodpeckerStore } from "@/lib/woodpecker";
-import { mergeDrills, NO_EPOCH, wasTried } from "./merge";
+import { mergeLogs, NO_EPOCH, wasTried } from "./merge";
 import { tidySet } from "./parts";
-import { isValidLevel, isValidPart, MAX_AHEAD_MS, validDrills, SETTING_KEYS, settingIsValid, type SyncDoc } from "./schema";
+import {
+  isValidLevel, isValidPart, LOG_NAMES, MAX_AHEAD_MS, SETTING_KEYS, settingIsValid, validEntries,
+  type LogName, type Logs, type SyncDoc,
+} from "./schema";
 
 const LINK_KEY = "ctt_sync_link";
 const STATE_KEY = "ctt_sync_state";
@@ -86,7 +90,7 @@ export function forgetLink(): void {
 
 /** Raw text of everything that syncs, to notice changes without parsing. */
 export function savedText(): Array<string | null> {
-  return ["ctt_woodpecker", LEVEL_KEY, ANALYSIS_KEY, DRILLS_KEY, ...SETTING_KEYS].map((k) => localStorage.getItem(k));
+  return ["ctt_woodpecker", LEVEL_KEY, ANALYSIS_KEY, DRILLS_KEY, MOMENT_LOG_KEY, ...SETTING_KEYS].map((k) => localStorage.getItem(k));
 }
 
 // ── Reading ─────────────────────────────────────────────────────────────────
@@ -152,12 +156,13 @@ export function fixFutureDates(serverNow: number): void {
   if (level) fix(level, ["updatedAt"]);
   if (Array.isArray(level?.tacticsRatingHistory)) for (const h of level.tacticsRatingHistory) fix(h, ["at"]);
   const analysis = readJson<StoredGameAnalysis>(ANALYSIS_KEY);
-  const { log } = loadDrills();
   try {
     if (changed) localStorage.setItem(LEVEL_KEY, JSON.stringify(level));
-    if (log.some((e) => e[0] > limit)) {
+    for (const name of LOG_NAMES) {
+      const log = LOGS[name].load();
+      if (!log.some((e) => e[0] > limit)) continue;
       // One after the other, because their order counts.
-      saveDrills(log.map((e, i) => (e[0] > limit ? [now + i, ...e.slice(1)] as DrillEntry : e)));
+      saveLog(name, log.map((e, i) => (e[0] > limit ? [now + i, ...e.slice(1)] as typeof e : e)));
     }
     if (analysis && Date.parse(analysis.analyzedAt) > limit) {
       localStorage.setItem(ANALYSIS_KEY, JSON.stringify({ ...analysis, analyzedAt: new Date(now).toISOString() }));
@@ -165,12 +170,18 @@ export function fixFutureDates(serverNow: number): void {
   } catch { /* full: tried again at the next sync */ }
 }
 
-const saveDrills = (log: DrillEntry[]) => setIfChanged(DRILLS_KEY, JSON.stringify({ version: 1, log }));
+/** Where each list of attempts is saved. Both are kept in the same form. */
+const LOGS: { [N in LogName]: { key: string; load: () => Array<Logs[N]> } } = {
+  drills: { key: DRILLS_KEY, load: () => loadDrills().log },
+  moments: { key: MOMENT_LOG_KEY, load: loadAttempts },
+};
+
+const saveLog = (name: LogName, log: Array<Logs[LogName]>) => setIfChanged(LOGS[name].key, JSON.stringify({ version: 1, log }));
 
 /** The attempts in the order every device puts them in. */
-function readDrills(now: number): DrillEntry[] {
-  const good = validDrills(loadDrills().log, now);
-  return mergeDrills(good, good);
+function readLog<N extends LogName>(name: N, now: number): Array<Logs[N]> {
+  const good = validEntries(name, LOGS[name].load(), now);
+  return mergeLogs(good, good);
 }
 
 function readLevel(now: number): TacticsRatingData | null {
@@ -232,7 +243,8 @@ function read(device: string, now: number, save: boolean): SyncDoc {
     level: readLevel(now),
     settings: readSettings(now, save),
     analysis: analysis && isValidPart("analysis", analysis, now) ? analysis : null,
-    drills: readDrills(now),
+    drills: readLog("drills", now),
+    moments: readLog("moments", now),
   };
 }
 
@@ -266,7 +278,7 @@ export function writeLocal(doc: SyncDoc, device: string): boolean {
       if (setting) setIfChanged(key, setting.value);
     }
     writeState({ settings: doc.settings });
-    if (doc.drills.length > 0) saveDrills(doc.drills);
+    for (const name of LOG_NAMES) if (doc[name].length > 0) saveLog(name, doc[name]);
     if (doc.level) setIfChanged(LEVEL_KEY, JSON.stringify({ ...readJson<object>(LEVEL_KEY), updatedAt: undefined, ...doc.level }));
   } catch {
     return false;

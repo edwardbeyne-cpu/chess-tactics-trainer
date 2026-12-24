@@ -14,6 +14,7 @@ import {
   type DrillPuzzle, type DrillStats, type DrillType, type Evidence, type Findings, type Pool, type Recommendation, type Round, type Tags,
 } from "@/lib/drills";
 import { getUsername } from "@/lib/profile";
+import { sync } from "@/lib/sync/client";
 import { loadStore, playerLevel, type WoodpeckerStore } from "@/lib/woodpecker";
 
 const CARD: React.CSSProperties = {
@@ -67,7 +68,9 @@ export default function Drills() {
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     load();
-    return subscribeAnalysis((s) => { if (s.phase !== "checking") refresh(); });
+    const stopAnalysis = subscribeAnalysis((s) => { if (s.phase !== "checking") refresh(); });
+    const stopSync = sync.onApplied(refresh); // drilled on another device
+    return () => { stopAnalysis(); stopSync(); };
   }, [load, refresh]);
   // Leaving a round early, too, has to show what was drilled in it.
   const shown = type?.id;
