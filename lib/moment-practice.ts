@@ -1,12 +1,13 @@
 /**
  * When a moment comes back, and what goes into a session. All of it is worked
- * out from the attempts (lib/moment-store.ts), so nothing else is saved.
+ * out from the attempts (lib/moment-log.ts), so nothing else is saved.
  *
  * Solved without help, a moment returns after 1, 3, 7 and 21 days and is then
  * mastered. A miss or a hint starts that over.
  */
 
-import { momentId, type Attempt, type CheckedGame } from "@/lib/moment-store";
+import type { Attempt } from "@/lib/moment-log";
+import { momentId, type CheckedGame } from "@/lib/moment-store";
 import { drop, type Kind, type Moment } from "@/lib/moments";
 import { REVIEW_DAYS } from "@/lib/woodpecker";
 

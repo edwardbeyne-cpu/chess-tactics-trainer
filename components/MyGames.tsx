@@ -6,10 +6,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { CARD, className, CLASS_NAME, gameDate, H1, inDays, KIND_NAME, MomentPractice, moveName, PRIMARY, QUIET, tacticName, TEXT } from "@/components/MomentPractice";
 import { countKinds, daysUntil, itemsOf, pickSession, SESSION_SIZE, standings, stateOf, type Item, type KindCount, type Standing } from "@/lib/moment-practice";
-import { gameUrl, loadAttempts, loadGames, type Attempt, type CheckedGame } from "@/lib/moment-store";
+import { loadAttempts, MOMENT_LOG_KEY, type Attempt } from "@/lib/moment-log";
+import { gameUrl, loadGames, type CheckedGame } from "@/lib/moment-store";
 import { getSyncState, startSync, subscribeSync, type SyncState } from "@/lib/moment-sync";
 import type { Kind } from "@/lib/moments";
 import { getUsername } from "@/lib/profile";
+import { sync as devices } from "@/lib/sync/client";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const GAMES_SHOWN = 10;
@@ -69,12 +71,14 @@ export default function MyGames() {
       if (s.phase === "done" || (s.phase === "checking" && s.part === 0)) refresh();
     });
     // Another tab found or solved something.
-    const onStorage = (e: StorageEvent) => { if (e.key === "ctt_moments" || e.key === "ctt_moment_log") refresh(); };
+    const onStorage = (e: StorageEvent) => { if (e.key === "ctt_moments" || e.key === MOMENT_LOG_KEY) refresh(); };
     window.addEventListener("storage", onStorage);
     window.addEventListener("focus", refresh); // a new day may have started
+    const stopDevices = devices.onApplied(refresh); // practiced on another device
     if (name) void startSync(name);
     return () => {
       stop();
+      stopDevices();
       window.removeEventListener("storage", onStorage);
       window.removeEventListener("focus", refresh);
     };

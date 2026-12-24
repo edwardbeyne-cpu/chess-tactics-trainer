@@ -1,17 +1,15 @@
 /**
- * What is saved for "My Games", in two parts that never mix:
- *   ctt_moments      what the engine found. Can be worked out again.
- *   ctt_moment_log   every attempt, as one plain list. Can't, so it only grows.
- * Attempts name a moment by its game and move, so they still fit after the
- * games are checked again with a better method.
+ * What the engine found for "My Games". It can be worked out again, so every
+ * device does that for itself. The player's attempts can't, and are kept apart
+ * from it: see lib/moment-log.ts.
  */
 
 import { validateFen } from "chess.js";
 import type { GameResult } from "@/lib/game-analysis";
+import { loadAttempts } from "@/lib/moment-log";
 import type { Moment } from "@/lib/moments";
 
 const RESULTS_KEY = "ctt_moments";
-const LOG_KEY = "ctt_moment_log";
 
 /** Bump when the method changes: the newest games are then checked again. */
 export const MOMENTS_VERSION = 1;
@@ -37,9 +35,6 @@ interface Results {
   username: string;
   games: CheckedGame[];
 }
-
-/** time, moment id, 1 = solved without help, milliseconds. */
-export type Attempt = [at: number, id: string, clean: 0 | 1, ms: number];
 
 export const momentId = (game: Pick<CheckedGame, "id">, m: Pick<Moment, "ply">) => `${game.id}:${m.ply}`;
 export const gameUrl = (game: Pick<CheckedGame, "id">) => `https://www.chess.com/game/${game.id}`;
@@ -123,23 +118,4 @@ export function saveGame(username: string, game: CheckedGame): boolean {
   // Old games go, but not the ones the player is working on.
   const kept = games.filter((g, i) => i < MAX_GAMES || g.moments.some((m) => practised.has(momentId(g, m))));
   return write(RESULTS_KEY, { version: 1, username: username.toLowerCase(), games: kept } satisfies Results);
-}
-
-// ── Attempts ────────────────────────────────────────────────────────────────
-
-export function loadAttempts(): Attempt[] {
-  const saved = read(LOG_KEY) as { version?: number; log?: Attempt[] } | null;
-  if (saved?.version !== 1 || !Array.isArray(saved.log)) return [];
-  return saved.log.filter((a) => Array.isArray(a) && Number.isFinite(a[0]) && typeof a[1] === "string" && (a[2] === 0 || a[2] === 1));
-}
-
-/** Add one attempt. False when the browser refused to save it. */
-export function recordAttempt(id: string, clean: boolean, ms: number): boolean {
-  const log = loadAttempts();
-  const now = Date.now();
-  const last = log.at(-1)?.[0] ?? 0;
-  // The order counts, also after a small correction of the clock. A clock that was days ahead is ignored.
-  const at = last - now < 86_400_000 ? Math.max(now, last + 1) : now;
-  log.push([at, id, clean ? 1 : 0, Math.round(ms)]);
-  return write(LOG_KEY, { version: 1, log });
 }

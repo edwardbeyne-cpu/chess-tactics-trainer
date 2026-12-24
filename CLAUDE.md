@@ -26,7 +26,7 @@ Next.js 16 (App Router), React 19, TypeScript, chess.js, chessground, Stockfish 
 ## Deployment
 - Live: chesstacticstrainer.com, on Vercel project **`chess-tactics-trainer-v2`** in team **`home-help-navigators`** (checked 2026-12-24). `chess-tactics-trainer` is an unused twin, and the personal Vercel scope has no projects.
 - Pushing does not deploy: the project has no Git link. Link the checkout once with `vercel link --yes --scope home-help-navigators --project chess-tactics-trainer-v2`, then run `vercel --prod --yes`.
-- The app reads no environment variables. The Stripe, Supabase, Rewardful and Anthropic ones still set in Vercel are leftovers.
+- The only setting is `NEXT_PUBLIC_SYNC` in `.env.production`. The Stripe, Supabase, Rewardful and Anthropic variables still set in Vercel are leftovers.
 - Supabase login and sync were tried on the unmerged branch `claude/keen-yonath` (April 2026).
 
 ## How it fits together
@@ -41,7 +41,8 @@ lib/drills.ts          drill types, recommendation, rounds; lib/drill-log.ts kee
 lib/moments.ts         My Games: which moves swung a game, what kind of mistake, which moves are right (no engine, no storage)
 lib/moment-scan.ts     finds the moments of one game in two engine passes; lib/moment-check.ts judges an unlisted move live
 lib/moment-sync.ts     fetches new games and checks them one by one; lib/scan-turn.ts lets one engine scan run at a time
-lib/moment-store.ts    ctt_moments (results, can be rebuilt) and ctt_moment_log (attempts, can't)
+lib/moment-store.ts    ctt_moments: what the engine found; every device works it out itself
+lib/moment-log.ts      ctt_moment_log: every attempt; can't be rebuilt, so it syncs
 lib/moment-practice.ts schedule, counts and sessions, worked out from the attempts
 lib/backup.ts          full backup and restore
 lib/rating-history.ts  Chess.com rating over time, rebuilt from public game archives
@@ -87,7 +88,7 @@ Extra tools (Threat Detection, Custom Puzzles, Tools, Dashboard) are off the men
 6. **Lichess convention:** `fen` is before the opponent's move `moves[0]`; the player's solution starts at `moves[1]`.
 7. **Chess.com API:** lowercase usernames, no custom `User-Agent` header (mobile Safari blocks it). It publishes only the highest and lowest puzzle rating, not the current one.
 8. **The site is a static export** (`output: "export"`): no server code in pages, no dynamic routes without `generateStaticParams`.
-9. **A new field on a puzzle, set or setting must be added to `lib/sync/schema.ts`**, or it stays on one device. The type check catches puzzles and sets.
+9. **A new field on a puzzle, set or setting must be added to `lib/sync/schema.ts`**, or it stays on one device. The type check catches puzzles and sets. The lists of attempts (`drills`, `moments`) sync by month and are only ever added to. After a change there or in `server/sync`, deploy to AWS first, then to Vercel.
 10. **`ctt_sync_*` keys hold the private link.** They never go into a backup, a copy or a log.
 11. localStorage is unavailable during server rendering: read it in an effect or behind a `typeof window` check.
 12. **Stockfish out of time** ends with a line marked `lowerbound` or `upperbound` that holds only a move or two. `EngineLines` in `lib/stockfish-client.ts` fills it up from the last finished one.

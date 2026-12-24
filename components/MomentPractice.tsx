@@ -11,7 +11,8 @@ import { MoveCheck } from "@/lib/moment-check";
 import {
   afterAttempt, afterSkip, daysUntil, newSession, nextInSession, standings, type Item, type Session,
 } from "@/lib/moment-practice";
-import { gameUrl, loadAttempts, recordAttempt, type CheckedGame } from "@/lib/moment-store";
+import { loadAttempts, recordAttempt } from "@/lib/moment-log";
+import { gameUrl, type CheckedGame } from "@/lib/moment-store";
 import { after, inWords, type Kind, type Moment } from "@/lib/moments";
 
 export const CARD: React.CSSProperties = {

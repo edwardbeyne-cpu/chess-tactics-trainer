@@ -4,7 +4,8 @@ import { buildFullBackup, parseBackup, restoreBackup } from "@/lib/backup";
 import {
   afterAttempt, afterSkip, countKinds, daysUntil, itemsOf, newSession, nextInSession, pickSession, standings, stateOf, type Session,
 } from "@/lib/moment-practice";
-import { describeGame, gameId, gameUrl, loadAttempts, loadGames, momentId, MOMENTS_VERSION, recordAttempt, saveGame, type CheckedGame } from "@/lib/moment-store";
+import { loadAttempts, recordAttempt } from "@/lib/moment-log";
+import { describeGame, gameId, gameUrl, loadGames, momentId, MOMENTS_VERSION, saveGame, type CheckedGame } from "@/lib/moment-store";
 import type { Kind, Moment } from "@/lib/moments";
 
 const DAY = 86_400_000;
