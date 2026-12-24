@@ -738,7 +738,7 @@ export default function Patterns() {
                     metStandard={timeStatsByTheme[themeKey] ?? 0}
                     timeStandard={currentTimeStandard}
                     onClick={() => {
-                      router.push(`/app/patterns/${themeKey}`);
+                      router.push(`/app/patterns/${themeKey.toLowerCase()}`);
                     }}
                     isRecommended={isRecommended}
                   />

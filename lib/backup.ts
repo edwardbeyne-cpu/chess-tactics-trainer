@@ -1,22 +1,35 @@
 /** Full backup and restore of everything this browser has saved. */
 
-interface FullBackup {
+export interface FullBackup {
   format: "ctt-full-backup";
   version: 1;
   exportedAt: string;
   keys: Record<string, string>;
 }
 
-/** `unsaved` replaces saved values, for progress the browser refused to store. */
-export function buildFullBackup(unsaved: Record<string, string> = {}): string {
+/** Is this one of the app's own entries, rather than something else's on the same address? */
+export function isAppKey(key: string): boolean {
+  return key.startsWith("ctt_") || key === "subscription_status";
+}
+
+/** Everything saved in this browser for this address. */
+export function savedKeys(): Record<string, string> {
   const keys: Record<string, string> = {};
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
     const value = key === null ? null : localStorage.getItem(key);
     if (key !== null && value !== null) keys[key] = value;
   }
-  const backup: FullBackup = { format: "ctt-full-backup", version: 1, exportedAt: new Date().toISOString(), keys: { ...keys, ...unsaved } };
-  return JSON.stringify(backup, null, 2);
+  return keys;
+}
+
+export function toBackup(keys: Record<string, string>, when = Date.now()): FullBackup {
+  return { format: "ctt-full-backup", version: 1, exportedAt: new Date(when).toISOString(), keys };
+}
+
+/** `unsaved` replaces saved values, for progress the browser refused to store. */
+export function buildFullBackup(unsaved: Record<string, string> = {}): string {
+  return JSON.stringify(toBackup({ ...savedKeys(), ...unsaved }), null, 2);
 }
 
 export function parseBackup(text: string): FullBackup | null {

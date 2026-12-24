@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { connectProfile, getUsername, refreshProfile } from "@/lib/profile";
+import SavedCopies from "@/components/SavedCopies";
 import { parseBackup, restoreBackup } from "@/lib/backup";
 
 /**
@@ -115,6 +116,7 @@ function ConnectScreen({ onConnected }: { onConnected: () => void }) {
           e.target.value = "";
         }}
       />
+      <div style={{ marginTop: "1.5rem" }}><SavedCopies /></div>
     </div>
   );
 }

@@ -18,6 +18,7 @@ import {
 } from "@/lib/storage";
 import BoardThemeSettings from "./BoardThemeSettings";
 import DataExport from "./DataExport";
+import SavedCopies from "./SavedCopies";
 import Link from "next/link";
 import { disconnectProfile, getUsername } from "@/lib/profile";
 import { loadPuzzleSettings, savePuzzleSettings } from "./PuzzleSettingsModal";
@@ -707,6 +708,8 @@ export default function Settings() {
 
       {/* Sprint 9: Data Export */}
       <DataExport />
+
+      <SavedCopies />
 
       <ExtraToolsSection />
 

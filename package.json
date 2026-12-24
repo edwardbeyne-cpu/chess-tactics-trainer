@@ -5,9 +5,10 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start",
+    "start": "node infra/aws/local/serve.mjs",
     "lint": "eslint",
-    "test": "vitest run"
+    "test": "vitest run",
+    "check:site": "node infra/aws/local/check.mjs"
   },
   "dependencies": {
     "@stripe/stripe-js": "^9.0.0",

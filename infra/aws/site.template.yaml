@@ -1,0 +1,457 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Chess trainer: static site (S3 behind CloudFront), sync API (HTTP API and Lambda),
+  one DynamoDB table and a budget alert. Must be created in us-east-1.
+
+Parameters:
+  DomainName:
+    Type: String
+    Default: chesstacticstrainer.com
+    AllowedPattern: "^[a-z0-9-]+(\\.[a-z0-9-]+)+$"
+    Description: The bare domain. www is always handled next to it.
+  DomainStage:
+    Type: String
+    Default: "off"
+    AllowedValues: ["off", certificate, "on"]
+    Description: >-
+      off = only the cloudfront.net address. certificate = also request the HTTPS
+      certificate (the update waits until its DNS records exist). on = also answer
+      for the domain and www.
+  SyncCodeKey:
+    Type: String
+    Default: ""
+    Description: Zip with the sync handler, as a key in the site bucket. Empty = placeholder.
+  AlertEmail:
+    Type: String
+    AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+    ConstraintDescription: must be an email address
+    Description: Gets the budget alerts.
+  MonthlyBudgetUsd:
+    Type: Number
+    Default: 5
+    MinValue: 1
+
+Rules:
+  # CloudFront only accepts certificates from this region.
+  OnlyUsEast1:
+    Assertions:
+      - Assert: !Equals [!Ref "AWS::Region", us-east-1]
+        AssertDescription: Create this stack in us-east-1.
+
+Conditions:
+  HasCertificate: !Not [!Equals [!Ref DomainStage, "off"]]
+  HasDomain: !Equals [!Ref DomainStage, "on"]
+  HasSyncCode: !Not [!Equals [!Ref SyncCodeKey, ""]]
+
+Resources:
+  # ── Files ──────────────────────────────────────────────────────────────────
+
+  # live/      what visitors get
+  # releases/  every upload, for rollback
+  # lambda/    code of the sync handler
+  SiteBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ObjectOwnership: BucketOwnerEnforced}]
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      VersioningConfiguration: {Status: Enabled}
+      LifecycleConfiguration:
+        Rules:
+          - Id: remove-old-versions
+            Status: Enabled
+            NoncurrentVersionExpiration: {NoncurrentDays: 30}
+            AbortIncompleteMultipartUpload: {DaysAfterInitiation: 7}
+
+  SiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref SiteBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          # Without s3:ListBucket a missing file is a 403, not a 404. The
+          # distribution's error page relies on that.
+          - Sid: CloudFrontReadsLiveFiles
+            Effect: Allow
+            Principal: {Service: cloudfront.amazonaws.com}
+            Action: s3:GetObject
+            Resource: !Sub "${SiteBucket.Arn}/live/*"
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}"
+          - Sid: HttpsOnly
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt SiteBucket.Arn
+              - !Sub "${SiteBucket.Arn}/*"
+            Condition:
+              Bool: {"aws:SecureTransport": "false"}
+
+  # ── CloudFront ─────────────────────────────────────────────────────────────
+
+  SiteAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub "${AWS::StackName}-site"
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  # Next.js writes /app/training as app/training.html, and S3 only knows exact names.
+  # tests/aws-hosting.test.ts runs this code straight from this file.
+  CleanUrls:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: !Sub "${AWS::StackName}-clean-urls"
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Clean URLs for the static export
+        Runtime: cloudfront-js-2.0
+      FunctionCode: |
+        // 307, not 308: browsers remember a 308 for good, mistakes included.
+        function redirect(path, query) {
+          return {
+            statusCode: 307,
+            statusDescription: 'Temporary Redirect',
+            headers: { location: { value: path + (query ? '?' + query : '') } }
+          };
+        }
+
+        function queryOf(request) {
+          var parts = [];
+          Object.keys(request.querystring).forEach(function (name) {
+            var q = request.querystring[name];
+            (q.multiValue || [q]).forEach(function (v) { parts.push(name + '=' + v.value); });
+          });
+          return parts.join('&');
+        }
+
+        function handler(event) {
+          var request = event.request;
+          var query = queryOf(request);
+
+          // Collapsing slashes also stops //evil.example/ from redirecting off the site.
+          var path = request.uri.replace(/\/{2,}/g, '/').replace(/(.)\/$/, '$1');
+
+          // Share links with the code in the path. No dots: Next.js keeps its own
+          // files under /app/train/ too.
+          var train = /^(?:\/app)?\/train\/([^\/.]+)$/.exec(path);
+          if (train) {
+            var code = 'code=' + train[1].replace(/&/g, '%26').replace(/\+/g, '%2B');
+            return redirect('/app/train', query ? code + '&' + query : code);
+          }
+
+          // Pattern pages exist in lower case only; older links have capitals.
+          if (/^\/app\/patterns\/[^\/.]*[A-Z][^\/.]*$/.test(path)) path = path.toLowerCase();
+
+          if (path !== request.uri) return redirect(path, query);
+
+          if (path === '/') request.uri = '/index.html';
+          else if (path.lastIndexOf('.') < path.lastIndexOf('/')) request.uri = path + '.html';
+          return request;
+        }
+
+  # script-src needs 'unsafe-inline' because every exported page carries its own
+  # inline start-up scripts and there is no server to add a nonce.
+  SecurityHeaders:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub "${AWS::StackName}-security"
+        SecurityHeadersConfig:
+          StrictTransportSecurity:
+            AccessControlMaxAgeSec: 31536000
+            IncludeSubdomains: false
+            Override: true
+          ContentTypeOptions: {Override: true}
+          ReferrerPolicy: {ReferrerPolicy: strict-origin-when-cross-origin, Override: true}
+          FrameOptions: {FrameOption: DENY, Override: true}
+          ContentSecurityPolicy:
+            Override: true
+            ContentSecurityPolicy: !Sub >-
+              default-src 'self';
+              script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval';
+              style-src 'self' 'unsafe-inline';
+              img-src 'self' data: blob: https://*.chesscomfiles.com;
+              font-src 'self' data:;
+              connect-src 'self' https://api.chess.com https://lichess.org;
+              worker-src 'self';
+              frame-src https://${DomainName};
+              object-src 'none';
+              base-uri 'self';
+              form-action 'self';
+              frame-ancestors 'none'
+
+  # /from-www is the one page www may show in a (hidden) frame, to hand over
+  # saved progress. X-Frame-Options cannot name an address, so it is left out.
+  HandoverHeaders:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub "${AWS::StackName}-handover"
+        SecurityHeadersConfig:
+          StrictTransportSecurity:
+            AccessControlMaxAgeSec: 31536000
+            IncludeSubdomains: false
+            Override: true
+          ContentTypeOptions: {Override: true}
+          ReferrerPolicy: {ReferrerPolicy: strict-origin-when-cross-origin, Override: true}
+          ContentSecurityPolicy:
+            Override: true
+            ContentSecurityPolicy: !Sub >-
+              default-src 'self';
+              script-src 'self' 'unsafe-inline';
+              style-src 'self' 'unsafe-inline';
+              img-src 'self' data:;
+              object-src 'none';
+              base-uri 'self';
+              frame-ancestors https://www.${DomainName}
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Ref AWS::StackName
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        # North America and Europe: the cheapest choice. Others are served from there.
+        PriceClass: PriceClass_100
+        Aliases: !If [HasDomain, [!Ref DomainName, !Sub "www.${DomainName}"], !Ref "AWS::NoValue"]
+        ViewerCertificate: !If
+          - HasDomain
+          - AcmCertificateArn: !Ref Certificate
+            SslSupportMethod: sni-only
+            MinimumProtocolVersion: TLSv1.2_2021
+          - CloudFrontDefaultCertificate: true
+        Origins:
+          - Id: site
+            DomainName: !GetAtt SiteBucket.RegionalDomainName
+            OriginPath: /live
+            OriginAccessControlId: !GetAtt SiteAccessControl.Id
+            S3OriginConfig: {OriginAccessIdentity: ""}
+          - Id: sync-api
+            DomainName: !Sub "${SyncApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}"
+            CustomOriginConfig:
+              OriginProtocolPolicy: https-only
+              OriginSSLProtocols: [TLSv1.2]
+        # Error pages apply to the whole distribution, the API included. Only 403
+        # is mapped (a missing file, see SiteBucketPolicy), so the API must answer
+        # 401 rather than 403. Its 404s come through untouched.
+        CustomErrorResponses:
+          - ErrorCode: 403
+            ResponseCode: 404
+            ResponsePagePath: /404.html
+            ErrorCachingMinTTL: 10
+        # Managed policies: 658327ea = CachingOptimized (follows Cache-Control, gzip
+        # and Brotli), 4135ea2d = CachingDisabled, b689b0a8 = AllViewerExceptHostHeader.
+        DefaultCacheBehavior:
+          TargetOriginId: site
+          ViewerProtocolPolicy: redirect-to-https
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+          ResponseHeadersPolicyId: !Ref SecurityHeaders
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt CleanUrls.FunctionMetadata.FunctionARN
+        CacheBehaviors:
+          - PathPattern: /api/sync/*
+            TargetOriginId: sync-api
+            # Never redirect: that would send the sync key over plain HTTP first.
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            # Passes Authorization on, but not Host: API Gateway needs its own there.
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+            ResponseHeadersPolicyId: !Ref SecurityHeaders
+          - PathPattern: /_next/static/*
+            TargetOriginId: site
+            ViewerProtocolPolicy: redirect-to-https
+            Compress: true
+            CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+            ResponseHeadersPolicyId: !Ref SecurityHeaders
+          - PathPattern: /from-www*
+            TargetOriginId: site
+            ViewerProtocolPolicy: redirect-to-https
+            Compress: true
+            CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+            ResponseHeadersPolicyId: !Ref HandoverHeaders
+            FunctionAssociations:
+              - EventType: viewer-request
+                FunctionARN: !GetAtt CleanUrls.FunctionMetadata.FunctionARN
+
+  Certificate:
+    Type: AWS::CertificateManager::Certificate
+    Condition: HasCertificate
+    Properties:
+      DomainName: !Ref DomainName
+      SubjectAlternativeNames: [!Sub "www.${DomainName}"]
+      ValidationMethod: DNS
+
+  # ── Sync API ───────────────────────────────────────────────────────────────
+  #
+  # An HTTP API rather than a Lambda function URL. CloudFront can only lock a
+  # function URL by signing requests, and the signature goes in the Authorization
+  # header the sync key needs. It would also make the browser send a hash of
+  # every request body. An HTTP API has neither problem at about $1 per million
+  # requests. Its own address stays reachable, so the handler checks every request.
+
+  SyncTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: true
+      PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
+      SSESpecification: {SSEEnabled: false} # false = encrypted with a key AWS owns, free
+      AttributeDefinitions:
+        - {AttributeName: pk, AttributeType: S}
+        - {AttributeName: sk, AttributeType: S}
+      KeySchema:
+        - {AttributeName: pk, KeyType: HASH}
+        - {AttributeName: sk, KeyType: RANGE}
+
+  SyncLogs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-sync"
+      RetentionInDays: 30
+
+  SyncRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: sync
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:ConditionCheckItem
+                  - dynamodb:Query
+                Resource: !GetAtt SyncTable.Arn
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt SyncLogs.Arn
+
+  SyncFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-sync"
+      Description: Keeps training progress in step between devices
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Role: !GetAtt SyncRole.Arn
+      MemorySize: 256
+      Timeout: 10
+      LoggingConfig: {LogGroup: !Ref SyncLogs}
+      Environment:
+        Variables: {TABLE_NAME: !Ref SyncTable}
+      # The first deploy cannot name a zip: the bucket it goes in does not exist yet.
+      Code: !If
+        - HasSyncCode
+        - {S3Bucket: !Ref SiteBucket, S3Key: !Ref SyncCodeKey}
+        - ZipFile: |
+            exports.handler = async (event) => ({
+              statusCode: 501,
+              headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+              body: JSON.stringify({
+                error: 'Sync is not installed yet.',
+                authorizationReceived: Boolean(event.headers && event.headers.authorization),
+              }),
+            });
+
+  SyncApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub "${AWS::StackName}-sync"
+      ProtocolType: HTTP
+
+  SyncIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref SyncApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt SyncFunction.Arn
+      PayloadFormatVersion: "2.0"
+
+  SyncRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref SyncApi
+      RouteKey: ANY /api/sync/{proxy+}
+      Target: !Sub "integrations/${SyncIntegration}"
+
+  # The throttle is the cost ceiling if someone hammers the public address. A
+  # Lambda concurrency limit would do it too, but new accounts may not set one.
+  SyncStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref SyncApi
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings: {ThrottlingRateLimit: 10, ThrottlingBurstLimit: 20}
+
+  SyncPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref SyncFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${SyncApi}/*/*/api/sync/{proxy+}"
+
+  # ── Money ──────────────────────────────────────────────────────────────────
+
+  Budget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: !Sub "${AWS::StackName}-monthly"
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit: {Amount: !Ref MonthlyBudgetUsd, Unit: USD}
+      NotificationsWithSubscribers:
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 50}
+          Subscribers: [{SubscriptionType: EMAIL, Address: !Ref AlertEmail}]
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 100}
+          Subscribers: [{SubscriptionType: EMAIL, Address: !Ref AlertEmail}]
+        - Notification: {NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 100}
+          Subscribers: [{SubscriptionType: EMAIL, Address: !Ref AlertEmail}]
+
+Outputs:
+  BucketName:
+    Value: !Ref SiteBucket
+  DistributionId:
+    Value: !Ref Distribution
+  DistributionDomain:
+    Description: The address that works without the domain, and the target for DNS.
+    Value: !GetAtt Distribution.DomainName
+  TableName:
+    Value: !Ref SyncTable
