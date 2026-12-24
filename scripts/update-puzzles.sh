@@ -34,7 +34,8 @@ aws cloudformation deploy --stack-name "$STACK" --template-file infra/aws/puzzle
 run() { # one step, which may take minutes
   echo "Step: $1"
   local failed
-  failed=$(aws lambda invoke --function-name "$STACK" --cli-binary-format raw-in-base64-out --cli-read-timeout 900 \
+  # One attempt: a retry would start a second download next to the first.
+  failed=$(AWS_MAX_ATTEMPTS=1 aws lambda invoke --function-name "$STACK" --cli-binary-format raw-in-base64-out --cli-read-timeout 900 \
     --payload "{\"step\":\"$1\"}" --query FunctionError --output text "$WORK/answer.json")
   cat "$WORK/answer.json"; echo
   [ "$failed" = None ] || die "step $1 failed."

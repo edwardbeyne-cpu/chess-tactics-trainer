@@ -7,7 +7,7 @@
  * "fetch" stops in time, and goes on from there when it is started again.
  */
 import {
-  CompleteMultipartUploadCommand, CreateMultipartUploadCommand, GetObjectCommand, ListMultipartUploadsCommand, ListPartsCommand,
+  AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMultipartUploadCommand, GetObjectCommand, ListMultipartUploadsCommand, ListPartsCommand,
   PutObjectCommand, S3Client, UploadPartCommand,
 } from "@aws-sdk/client-s3";
 import { createSelection, readLines, unpack } from "./select.mjs";
@@ -20,18 +20,22 @@ const PART_BYTES = 16 * 1024 * 1024;
 const STOP_BEFORE_MS = 180_000;
 const s3 = new S3Client();
 
-/** What an earlier start got done. S3 itself remembers it. */
-async function openUpload() {
+/** Unfinished uploads from earlier starts, the furthest one first. S3 itself remembers them. */
+async function unfinished() {
   const { Uploads = [] } = await s3.send(new ListMultipartUploadsCommand({ Bucket, Prefix: Key }));
-  const UploadId = Uploads.at(-1)?.UploadId ?? (await s3.send(new CreateMultipartUploadCommand({ Bucket, Key, ContentType: "application/zstd" }))).UploadId;
-  const { Parts = [] } = await s3.send(new ListPartsCommand({ Bucket, Key, UploadId }));
-  // Only an unbroken row of whole parts tells where to go on.
-  const whole = Parts.findIndex((p, i) => p.PartNumber !== i + 1 || p.Size !== PART_BYTES);
-  return { UploadId, Parts: (whole < 0 ? Parts : Parts.slice(0, whole)).map(({ PartNumber, ETag }) => ({ PartNumber, ETag })) };
+  const uploads = await Promise.all(Uploads.map(async ({ UploadId }) => {
+    const { Parts = [] } = await s3.send(new ListPartsCommand({ Bucket, Key, UploadId }));
+    // Only an unbroken row of whole parts tells where to go on.
+    const whole = Parts.findIndex((p, i) => p.PartNumber !== i + 1 || p.Size !== PART_BYTES);
+    return { UploadId, Parts: (whole < 0 ? Parts : Parts.slice(0, whole)).map(({ PartNumber, ETag }) => ({ PartNumber, ETag })) };
+  }));
+  return uploads.sort((a, b) => b.Parts.length - a.Parts.length);
 }
 
 async function fetchDatabase(timeLeft) {
-  const { UploadId, Parts } = await openUpload();
+  const [furthest] = await unfinished();
+  const { UploadId, Parts } = furthest ??
+    { ...(await s3.send(new CreateMultipartUploadCommand({ Bucket, Key, ContentType: "application/zstd" }))), Parts: [] };
   const from = Parts.length * PART_BYTES;
   const response = await fetch(SOURCE, { headers: { Range: `bytes=${from}-` } });
   if (response.status !== 206) throw new Error(`Lichess answered ${response.status}`);
@@ -57,6 +61,7 @@ async function fetchDatabase(timeLeft) {
   if (bytes !== total) return { more: true, bytes: Parts.length * PART_BYTES, total }; // the connection broke off
   if (size > 0) await upload(Buffer.concat(waiting));
   await s3.send(new CompleteMultipartUploadCommand({ Bucket, Key, UploadId, MultipartUpload: { Parts } }));
+  for (const left of await unfinished()) await s3.send(new AbortMultipartUploadCommand({ Bucket, Key, UploadId: left.UploadId }));
   return { more: false, bytes, total, published: response.headers.get("last-modified") };
 }
 
