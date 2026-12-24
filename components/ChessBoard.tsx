@@ -42,39 +42,6 @@ function getMovable(fen: string, draggable: boolean) {
   return { color: turn as Color, dests, turnColor: turn as Color };
 }
 
-// ── Annotation helpers ─────────────────────────────────────────────────────
-
-type AnnotationColor = "green" | "yellow" | "red";
-
-interface Arrow {
-  from: Key;
-  to: Key;
-  color: AnnotationColor;
-}
-
-interface SquareHighlight {
-  key: Key;
-  color: AnnotationColor;
-}
-
-const COLOR_TO_CSS: Record<AnnotationColor, string> = {
-  green: "rgba(255, 170, 0, 0.85)",   // bright orange-yellow — pops on green board
-  yellow: "rgba(255, 200, 0, 0.85)",  // pure yellow
-  red: "rgba(220, 50, 50, 0.85)",     // keep red
-};
-
-const COLOR_TO_BRUSH: Record<AnnotationColor, string> = {
-  green: "green",
-  yellow: "yellow",
-  red: "red",
-};
-
-function getAnnotationColor(e: MouseEvent): AnnotationColor {
-  if (e.shiftKey) return "yellow";
-  if (e.ctrlKey || e.metaKey) return "red";
-  return "green";
-}
-
 export default function ChessBoard({
   fen,
   onMove,
@@ -91,10 +58,6 @@ export default function ChessBoard({
 }: ChessBoardProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const cgRef = useRef<Api | null>(null);
-  const dragStartRef = useRef<Key | null>(null);
-  const rightMouseDownRef = useRef<boolean>(false);
-  const arrows = useRef<Arrow[]>([]);
-  const highlights = useRef<SquareHighlight[]>([]);
   const onMoveRef = useRef(onMove);
   onMoveRef.current = onMove;
   const onSquareMarkedRef = useRef(onSquareMarked);
@@ -123,28 +86,7 @@ export default function ChessBoard({
     return (file + rank) as Key;
   }, []);
 
-  const applyAnnotations = useCallback(() => {
-    if (!cgRef.current) return;
-
-    const shapes = [
-      ...arrows.current.map((a) => ({
-        orig: a.from,
-        dest: a.to,
-        brush: COLOR_TO_BRUSH[a.color],
-      })),
-      ...highlights.current.map((h) => ({
-        orig: h.key,
-        brush: COLOR_TO_BRUSH[h.color],
-      })),
-    ];
-    cgRef.current.setShapes(shapes);
-  }, []);
-
-  const clearAnnotations = useCallback(() => {
-    arrows.current = [];
-    highlights.current = [];
-    applyAnnotations();
-  }, [applyAnnotations]);
+  const clearAnnotations = useCallback(() => cgRef.current?.setShapes([]), []);
 
   // Initialize Chessground
   useEffect(() => {
@@ -224,9 +166,9 @@ export default function ChessBoard({
         defaultSnapToValidMove: true,
         eraseOnClick: false,
         brushes: {
-          green: { key: "green", color: COLOR_TO_CSS.green, opacity: 1, lineWidth: 10 },
-          yellow: { key: "yellow", color: COLOR_TO_CSS.yellow, opacity: 1, lineWidth: 10 },
-          red: { key: "red", color: COLOR_TO_CSS.red, opacity: 1, lineWidth: 10 },
+          green: { key: "green", color: "rgba(255, 170, 0, 0.85)", opacity: 1, lineWidth: 10 },
+          yellow: { key: "yellow", color: "rgba(255, 200, 0, 0.85)", opacity: 1, lineWidth: 10 },
+          red: { key: "red", color: "rgba(220, 50, 50, 0.85)", opacity: 1, lineWidth: 10 },
           blue: { key: "blue", color: "#003088", opacity: 1, lineWidth: 10 },
         },
       },
@@ -234,69 +176,29 @@ export default function ChessBoard({
 
     cgRef.current = Chessground(containerRef.current, config);
 
-    // ── Right-click annotation handling ────────────────────────────────────
-
     const el = containerRef.current;
-
-    const handleContextMenu = (e: MouseEvent) => {
-      e.preventDefault();
+    const noMenu = (e: MouseEvent) => e.preventDefault();
+    // Chessground draws right-click circles and arrows by itself and keeps the
+    // event from going any further, so it is caught on its way in.
+    const reportMark = (e: MouseEvent) => {
+      const square = e.button === 2 ? getSquareFromEvent(e) : null;
+      if (square) onSquareMarkedRef.current?.(square);
     };
+    // Chessground remembers where the board is and only looks again after a
+    // scroll or a resize. When a text above it gets shorter, taps would land on
+    // the wrong square.
+    const lookAgain = () => cgRef.current?.state.dom.bounds.clear();
 
-    const handleMouseDown = (e: MouseEvent) => {
-      if (e.button !== 2) return;
-      e.preventDefault();
-      rightMouseDownRef.current = true;
-      dragStartRef.current = getSquareFromEvent(e);
-    };
-
-    const handleMouseUp = (e: MouseEvent) => {
-      if (e.button !== 2) return;
-      e.preventDefault();
-      if (!rightMouseDownRef.current) return;
-      rightMouseDownRef.current = false;
-
-      const endSquare = getSquareFromEvent(e);
-      const startSquare = dragStartRef.current;
-      dragStartRef.current = null;
-
-      if (!startSquare || !endSquare) return;
-
-      const color = getAnnotationColor(e);
-
-      if (startSquare === endSquare) {
-        const idx = highlights.current.findIndex((h) => h.key === startSquare);
-        if (idx >= 0 && highlights.current[idx].color === color) {
-          highlights.current.splice(idx, 1);
-        } else if (idx >= 0) {
-          highlights.current[idx].color = color;
-        } else {
-          highlights.current.push({ key: startSquare, color });
-        }
-      } else {
-        const idx = arrows.current.findIndex(
-          (a) => a.from === startSquare && a.to === endSquare
-        );
-        if (idx >= 0 && arrows.current[idx].color === color) {
-          arrows.current.splice(idx, 1);
-        } else if (idx >= 0) {
-          arrows.current[idx].color = color;
-        } else {
-          arrows.current.push({ from: startSquare, to: endSquare, color });
-        }
-      }
-      onSquareMarkedRef.current?.(endSquare);
-
-      applyAnnotations();
-    };
-
-    el.addEventListener("contextmenu", handleContextMenu);
-    el.addEventListener("mousedown", handleMouseDown);
-    el.addEventListener("mouseup", handleMouseUp);
+    el.addEventListener("contextmenu", noMenu);
+    el.addEventListener("mouseup", reportMark, true);
+    el.addEventListener("mousedown", lookAgain, true);
+    el.addEventListener("touchstart", lookAgain, { capture: true, passive: true });
 
     return () => {
-      el.removeEventListener("contextmenu", handleContextMenu);
-      el.removeEventListener("mousedown", handleMouseDown);
-      el.removeEventListener("mouseup", handleMouseUp);
+      el.removeEventListener("contextmenu", noMenu);
+      el.removeEventListener("mouseup", reportMark, true);
+      el.removeEventListener("mousedown", lookAgain, true);
+      el.removeEventListener("touchstart", lookAgain, { capture: true });
       if (cgRef.current) {
         cgRef.current.destroy();
         cgRef.current = null;

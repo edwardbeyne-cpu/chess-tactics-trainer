@@ -715,7 +715,7 @@ const roundTo50 = (n: number) => Math.round(n / 50) * 50;
 export function playerLevel(): number {
   const { tacticsRating, totalPuzzlesRated } = getTacticsRatingData();
   const games = levelFromGames(getRatings())?.level;
-  if (!games) return tacticsRating;
+  if (!games) return tacticsRating || 1200;
   return totalPuzzlesRated >= RATED_ENOUGH ? Math.max(tacticsRating, games) : games;
 }
 
@@ -723,7 +723,7 @@ function anchorRating(store: WoodpeckerStore, kind: SetKind): number {
   const last = setsOfKind(store, kind).at(-1);
   if (!last) return playerLevel();
   // Each set is 100 to 200 above the last: always a step up, never a leap.
-  return Math.min(Math.max(getTacticsRatingData().tacticsRating, last.targetRating + 100), last.targetRating + 200);
+  return Math.min(Math.max(getTacticsRatingData().tacticsRating || 0, last.targetRating + 100), last.targetRating + 200);
 }
 
 /** The ratings a set spans. The first speed set climbs from easy to hard; later ones go on from there. */
@@ -863,18 +863,18 @@ export interface LevelOffer extends GameLevel {
 }
 
 /**
- * When a set lies entirely below the player's level: the climb that gets its
- * untried part there. It goes on from where the set ends now, so the blocks
- * still get harder step by step. Null once the player has chosen a difficulty.
+ * When a speed set ends below the player's rating: the climb that gets its
+ * untried part to the player's level. It goes on from where the set ends now, so
+ * the blocks still get harder step by step. Null once the player has chosen a
+ * difficulty.
  */
 export function levelOffer(set: WoodpeckerSet): LevelOffer | null {
   const games = levelFromGames(getRatings());
-  if (!games || set.kind === "own" || set.completedAt || set.tunedAt) return null;
-  const goal = bandFor(set.kind, games.level, true);
-  if (set.ratingCeiling >= (set.kind === "speed" ? games.level : goal.floor)) return null;
+  if (!games || set.kind !== "speed" || set.completedAt || set.tunedAt || set.ratingCeiling >= games.rating) return null;
+  const goal = bandFor("speed", games.level, true);
   const untried = untriedSlots(set).length;
   if (untried === 0) return null;
-  const floor = set.kind === "speed" ? Math.max(set.ratingCeiling, roundTo50(games.level - CATCH_UP_BELOW)) : goal.floor;
+  const floor = Math.min(goal.floor, Math.max(set.ratingCeiling, roundTo50(games.level - CATCH_UP_BELOW)));
   return { ...games, floor, ceiling: goal.ceiling, untried };
 }
 

@@ -47,7 +47,7 @@ export interface MotifStat extends ChanceStat {
 }
 
 /** Bump when the method changes, so stored results are recomputed. */
-export const ANALYSIS_VERSION = 2;
+export const ANALYSIS_VERSION = 3;
 
 export interface StoredGameAnalysis {
   version?: number;
@@ -393,15 +393,14 @@ function isSmotheredMate(mated: Chess): boolean {
   return false;
 }
 
-function matedKingOnBackRank(mated: Chess): boolean {
+/** Shut in by its own pieces on its first rank, and mated along that rank. */
+function isBackRankMate(mated: Chess, matingSquare: string): boolean {
   const color = mated.turn();
-  const backRank = color === "w" ? 0 : 7; // rank index (0 = rank 1)
-  const board = mated.board();
-  for (let f = 0; f < 8; f++) {
-    const p = boardPieceAt(board, f, backRank);
-    if (p && p.type === "k" && p.color === color) return true;
-  }
-  return false;
+  const king = mated.findPiece({ type: "k", color })[0];
+  const [home, front] = color === "w" ? ["1", "2"] : ["8", "7"];
+  if (king?.[1] !== home || matingSquare[1] !== home) return false;
+  const file = king.charCodeAt(0);
+  return [file - 1, file, file + 1].some((f) => mated.get(`${String.fromCharCode(f)}${front}` as Square)?.color === color);
 }
 
 // Walk a ray from `square`; returns the first two pieces encountered in order.
@@ -498,7 +497,7 @@ function detectDiscovered(afterFen: string, vacated: string, movedTo: string, ou
  * label. Falls back to the kind of move (capture, check, promotion, quiet)
  * when no specific motif is recognized.
  */
-function classifyMotif(fen: string, pv: string[], mate: number | null): string {
+export function classifyMotif(fen: string, pv: string[], mate: number | null): string {
   try {
     const c = new Chess(fen);
     const first = pv[0];
@@ -520,7 +519,7 @@ function classifyMotif(fen: string, pv: string[], mate: number | null): string {
       } catch { /* partial PV — fall through */ }
       if (cm.isCheckmate() && lastMove) {
         if (lastMove.piece === "n" && isSmotheredMate(cm)) return "Smothered Mates";
-        if ((lastMove.piece === "r" || lastMove.piece === "q") && matedKingOnBackRank(cm)) return "Back Rank Mates";
+        if ((lastMove.piece === "r" || lastMove.piece === "q") && isBackRankMate(cm, lastMove.to)) return "Back Rank Mates";
         return "Checkmates";
       }
     }

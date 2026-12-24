@@ -8,7 +8,7 @@
  */
 
 import { loadDrills, type DrillLog } from "@/lib/drill-log";
-import type { MotifStat } from "@/lib/game-analysis";
+import type { MissedTactic, MotifStat } from "@/lib/game-analysis";
 import { applyFirstMove, type WoodpeckerStore } from "@/lib/woodpecker";
 
 // ── Types ───────────────────────────────────────────────────────────────────
@@ -27,7 +27,7 @@ export const DRILL_GROUPS: Array<{ name: string; types: DrillType[] }> = [
     name: "Winning material",
     types: [
       { id: "fork", name: "Fork", what: "One piece attacks two targets at once, and only one can be saved.", spot: "Look for squares where a knight, queen or pawn would hit two loose pieces, or a piece and the king." },
-      { id: "pin", name: "Pin", what: "A piece can't move, because something more valuable stands behind it.", spot: "Look for enemy pieces lined up with their king or queen. Then attack the pinned piece again." },
+      { id: "pin", name: "Pin", what: "A piece can't move, because something more valuable stands behind it.", spot: "Look for enemy pieces lined up with their king or queen. Attack the pinned piece again, or use a square it can no longer guard." },
       { id: "skewer", name: "Skewer", what: "A valuable piece is attacked and has to move, and the piece behind it falls.", spot: "Look for a king or queen with another piece behind it on the same line." },
       { id: "xRayAttack", name: "X-ray", what: "A piece attacks or defends through another piece.", spot: "Follow your rook, bishop and queen lines past the first piece. What stands behind it?" },
       { id: "discoveredAttack", name: "Discovered attack", what: "One piece moves away and uncovers an attack by the piece behind it.", spot: "Look for your own piece standing in front of your rook, bishop or queen. Where could it move with a threat of its own?" },
@@ -43,9 +43,8 @@ export const DRILL_GROUPS: Array<{ name: string; types: DrillType[] }> = [
       { id: "mateIn2", name: "Mate in 2", what: "Checkmate in two moves.", spot: "Start with checks that leave only one answer, then look for the mate behind it." },
       { id: "mateIn3", name: "Mate in 3", what: "Checkmate in three moves.", spot: "Find the king's escape squares first. Forcing moves that take them away usually lead to mate." },
       { id: "backRankMate", name: "Back-rank mate", what: "A rook or queen mates a king shut in by its own pawns.", spot: "No air for the king? Look for a way to remove or lure away the piece guarding the back rank." },
-      { id: "smotheredMate", name: "Smothered mate", what: "A knight mates a king surrounded by its own pieces.", spot: "Look for a king in the corner and a knight check on f7 or f2, often after a queen sacrifice next to the king." },
+      { id: "smotheredMate", name: "Smothered mate", what: "A knight mates a king surrounded by its own pieces.", spot: "Look for a king without a free square around it, and a knight that can give check. In the corner it often works after a queen sacrifice." },
       { id: "doubleCheck", name: "Double check", what: "Two pieces give check at once, so the king has to move.", spot: "Look for a discovered check where the moving piece can give check too." },
-      { id: "exposedKing", name: "Exposed king", what: "The king has lost its cover and can be chased.", spot: "Few pawns around the king? Look for checks that bring another piece into the attack." },
     ],
   },
   {
@@ -63,8 +62,9 @@ export const DRILL_GROUPS: Array<{ name: string; types: DrillType[] }> = [
   {
     name: "Attack, defence and pawns",
     types: [
-      { id: "kingsideAttack", name: "Kingside attack", what: "An attack on a king that castled short.", spot: "Look at the pawns in front of the king, h7 and g7 first, and count the pieces that can join in." },
-      { id: "queensideAttack", name: "Queenside attack", what: "An attack on a king that castled long.", spot: "Look at a7, b7 and the open c-file, and count the pieces that can join in." },
+      { id: "kingsideAttack", name: "Kingside attack", what: "An attack on a king that castled short.", spot: "Look at the g- and h-pawns in front of the king, and count the pieces that can join in." },
+      { id: "queensideAttack", name: "Queenside attack", what: "An attack on a king that castled long.", spot: "Look at the a- and b-pawns and the open c-file, and count the pieces that can join in." },
+      { id: "exposedKing", name: "Exposed king", what: "The king has lost its cover and can be chased.", spot: "Few pawns around the king? Go through the checks. Look for one that also wins a piece, or brings another piece into the attack." },
       { id: "advancedPawn", name: "Advanced pawn", what: "A pawn close to promotion decides the game.", spot: "Look for ways to clear or guard the promotion square." },
       { id: "quietMove", name: "Quiet move", what: "The best move is no check and no capture, but the threat can't be stopped.", spot: "Out of checks and captures? Look for a move that threatens mate or takes the last escape square." },
       { id: "defensiveMove", name: "Defence", what: "One precise move holds the position or keeps an advantage.", spot: "Name the threat first. Then look for the move that stops it and does something else too." },
@@ -79,12 +79,20 @@ export function drillType(id: string | null): DrillType | null {
   return DRILL_TYPES.find((t) => t.id === id) ?? null;
 }
 
-/** What the game analysis calls it → the drill that trains it. Plain checks have no drill of their own. */
+/**
+ * What the game analysis calls it → the drill that trains it. "Checks" and
+ * "Quiet Moves" are left out: they mean that no tactic was recognised.
+ */
 const FROM_GAMES: Record<string, string> = {
   "Fork": "fork", "Pin": "pin", "Skewer": "skewer", "Discovered Attacks": "discoveredAttack", "Discovered Checks": "discoveredCheck",
-  "Winning Captures": "hangingPiece", "Checkmates": "mateIn2", "Back Rank Mates": "backRankMate", "Smothered Mates": "smotheredMate",
-  "Promotion": "advancedPawn", "Quiet Moves": "quietMove",
+  "Winning Captures": "hangingPiece", "Back Rank Mates": "backRankMate", "Smothered Mates": "smotheredMate", "Promotion": "advancedPawn",
 };
+
+/** Mates of every length share one label, so the drill is picked by the ones that were missed. */
+function mateDrill(missed: MissedTactic[]): string {
+  const moves = missed.filter((m) => m.pattern === "Checkmates").map((m) => Math.ceil((m.bestLine?.length ?? 3) / 2)).sort((a, b) => a - b);
+  return `mateIn${Math.min(3, moves[Math.floor(moves.length / 2)] ?? 2)}`;
+}
 
 // ── Puzzles ─────────────────────────────────────────────────────────────────
 
@@ -96,25 +104,38 @@ export interface DrillPuzzle {
   themes: string[];
 }
 
-export interface Collection {
-  byId: Map<string, DrillPuzzle>;
-  byType: Map<string, DrillPuzzle[]>;
+/** The puzzles of one type, by id. */
+export type Pool = Map<string, DrillPuzzle>;
+
+/** As stored in public/drills/<type>.json: id, position, moves, rating, tags. Made by scripts/update-puzzles.sh. */
+export type DrillRow = [id: string, fen: string, moves: string, rating: number, tags: string];
+
+export function toPool(rows: DrillRow[]): Pool {
+  return new Map(rows.map(([id, fen, moves, rating, tags]) => [id, { id, fen, moves: moves.split(" "), rating, themes: tags.split(" ") }]));
 }
 
-export function indexPuzzles(lists: Record<string, DrillPuzzle[]>): Collection {
-  const byId = new Map(Object.values(lists).flat().map((p) => [p.id, p]));
-  const byType = new Map<string, DrillPuzzle[]>(DRILL_TYPES.map((t) => [t.id, []]));
-  for (const p of byId.values()) for (const tag of p.themes) byType.get(tag)?.push(p);
-  return { byId, byType };
+const pools = new Map<string, Promise<Pool>>();
+
+export function loadPool(type: string): Promise<Pool> {
+  const loading = pools.get(type) ?? fetch(`/drills/${type}.json`).then(async (answer) => {
+    if (!answer.ok) throw new Error(`drill puzzles: ${answer.status}`);
+    return toPool((await answer.json()) as DrillRow[]);
+  });
+  pools.set(type, loading);
+  loading.catch(() => pools.delete(type)); // offline: try again next time
+  return loading;
 }
 
-let collection: Promise<Collection> | null = null;
+/** Puzzle id → all its tags. The training sets only store one of them. */
+export type Tags = Map<string, string[]>;
 
-/** About 3 MB, so only loaded when the drills are opened. */
-export function loadCollection(): Promise<Collection> {
-  collection ??= import("@/data/lichess-puzzles").then((m) => indexPuzzles(m.cachedPuzzlesByTheme));
-  collection.catch(() => { collection = null; }); // offline: try again next time
-  return collection;
+let tags: Promise<Tags> | null = null;
+
+/** Reads the collection the training sets are made from: about 3 MB, so only when it is needed. */
+export function loadTags(): Promise<Tags> {
+  tags ??= import("@/data/lichess-puzzles").then((m) => new Map(Object.values(m.cachedPuzzlesByTheme).flat().map((p) => [p.id, p.themes])));
+  tags.catch(() => { tags = null; });
+  return tags;
 }
 
 /** The position to solve: after the opponent's move that starts the puzzle. */
@@ -135,8 +156,8 @@ export interface DrillStats {
   /** First tries only: repeats inside a round are practice. */
   tried: number;
   clean: number;
-  /** Clean first tries in the last 30 days. */
-  cleanLately: number;
+  /** Every attempt in the last 30 days, repeats included. */
+  lately: number;
   /** The last 20 first tries. */
   recent: { tried: number; clean: number; medianMs: number | null };
   /** Missed the last time they came up, oldest first. */
@@ -146,12 +167,11 @@ export interface DrillStats {
 export function drillStats(drills: DrillLog, now = Date.now()): Map<string, DrillStats> {
   const out = new Map<string, DrillStats>();
   const work = new Map<string, { seen: Map<string, number>; open: Set<string>; tries: Array<{ clean: boolean; ms: number }> }>();
-  for (const [at, type, id, rating, clean, ms] of [...drills.log].sort((a, b) => a[0] - b[0])) {
-    const startRating = drills.start[type]?.[1] ?? rating;
+  for (const [at, type, id, rating, clean, ms, startRating = rating] of [...drills.log].sort((a, b) => a[0] - b[0])) {
     let s = out.get(type);
     let w = work.get(type);
     if (!s || !w) {
-      s = { startRating, rating: startRating, tried: 0, clean: 0, cleanLately: 0, recent: { tried: 0, clean: 0, medianMs: null }, toRepeat: [] };
+      s = { startRating, rating: startRating, tried: 0, clean: 0, lately: 0, recent: { tried: 0, clean: 0, medianMs: null }, toRepeat: [] };
       w = { seen: new Map(), open: new Set(), tries: [] };
       out.set(type, s);
       work.set(type, w);
@@ -161,9 +181,9 @@ export function drillStats(drills: DrillLog, now = Date.now()): Map<string, Dril
       s.rating += k * (clean - 1 / (1 + 10 ** ((rating - s.rating) / 400)));
       s.tried++;
       s.clean += clean;
-      if (clean && now - at < FORGOTTEN_AFTER_MS) s.cleanLately++;
       w.tries.push({ clean: clean === 1, ms });
     }
+    if (now - at < FORGOTTEN_AFTER_MS) s.lately++;
     w.seen.set(id, at);
     w.open.delete(id);
     if (!clean) w.open.add(id);
@@ -184,10 +204,12 @@ export function drillStats(drills: DrillLog, now = Date.now()): Map<string, Dril
 export interface Tally { tried: number; missed: number }
 
 export interface Evidence {
-  /** Chances in the player's own games. */
-  games: Tally | null;
+  /** Chances in the player's own games. `mates`: checkmates of any length, not only this one. */
+  games: (Tally & { mates?: boolean }) | null;
   /** First tries in the training sets. */
   sets: Tally | null;
+  /** Set when this type's drill rating is well below the average of the others. */
+  drills?: { rating: number; others: number } | null;
 }
 
 export interface Recommendation extends Evidence {
@@ -202,16 +224,18 @@ export interface Findings {
 }
 
 /** What the games and the training sets say about each type. */
-export function findings(motifs: MotifStat[], store: WoodpeckerStore, puzzles: Collection): Findings {
+export function findings(games: { motifs?: MotifStat[]; missedTactics: MissedTactic[] } | null, store: WoodpeckerStore, tagsOf: Tags): Findings {
   const byType = new Map<string, Evidence>(DRILL_TYPES.map((t) => [t.id, { games: null, sets: null }]));
   const gamesAll = { tried: 0, missed: 0 };
   const setsAll = { tried: 0, missed: 0 };
   const add = (tally: Tally, tried: number, missed: number): Tally => { tally.tried += tried; tally.missed += missed; return tally; };
 
-  for (const m of motifs) {
+  for (const m of games?.motifs ?? []) {
+    if (m.found + m.missed === 0) continue;
     add(gamesAll, m.found + m.missed, m.missed);
-    const e = byType.get(FROM_GAMES[m.pattern] ?? "");
-    if (e && m.found + m.missed > 0) e.games = add(e.games ?? { tried: 0, missed: 0 }, m.found + m.missed, m.missed);
+    const mates = m.pattern === "Checkmates";
+    const e = byType.get(mates ? mateDrill(games!.missedTactics) : FROM_GAMES[m.pattern] ?? "");
+    if (e) e.games = { tried: m.found + m.missed, missed: m.missed, ...(mates && { mates }) };
   }
   for (const set of store.sets) {
     // Calculation puzzles are meant to be too hard, so a miss there says little.
@@ -220,7 +244,7 @@ export function findings(motifs: MotifStat[], store: WoodpeckerStore, puzzles: C
       if (p.attempts === 0 || p.source !== "lichess") continue;
       const missed = (p.firstTry ?? p.solves === p.attempts) ? 0 : 1;
       add(setsAll, 1, missed);
-      for (const tag of puzzles.byId.get(p.id)?.themes ?? [p.theme]) {
+      for (const tag of tagsOf.get(p.id) ?? [p.theme]) {
         const e = byType.get(tag);
         if (e) e.sets = add(e.sets ?? { tried: 0, missed: 0 }, 1, missed);
       }
@@ -232,10 +256,24 @@ export function findings(motifs: MotifStat[], store: WoodpeckerStore, puzzles: C
 /** The miss rate, pulled toward the player's average while there are few tries. */
 const steadyRate = (t: Tally, all: Tally, weight: number) => (t.missed + weight * (all.missed / Math.max(1, all.tried))) / (t.tried + weight);
 
+/** Enough first tries for a drill rating to mean something, and a gap that is more than chance. */
+const DRILLED_ENOUGH = 15;
+const WELL_BELOW = 100;
+
+/** Compares a type's drill rating with the other types that were drilled enough. */
+function drillGap(id: string, stats: Map<string, DrillStats>): Evidence["drills"] {
+  const own = stats.get(id);
+  const others = [...stats].filter(([type, s]) => type !== id && s.tried >= DRILLED_ENOUGH).map(([, s]) => s.rating);
+  if (!own || own.tried < DRILLED_ENOUGH || others.length < 2) return null;
+  const average = Math.round(others.reduce((a, b) => a + b, 0) / others.length);
+  return average - own.rating >= WELL_BELOW ? { rating: own.rating, others: average } : null;
+}
+
 /**
  * The types to drill first. In games it counts what was missed most. In the
- * sets it counts what goes wrong more than the player's average, because there
- * the common tactics would always win. Types drilled lately make room.
+ * sets and drills it counts what goes worse than the player's average, because
+ * there the common tactics would always win. Whatever was drilled lately makes
+ * room for the next one.
  */
 export function recommend(f: Findings, stats: Map<string, DrillStats>, max = 3): Recommendation[] {
   const out: Recommendation[] = [];
@@ -248,8 +286,10 @@ export function recommend(f: Findings, stats: Map<string, DrillStats>, max = 3):
       const extra = sets.missed - sets.tried * (f.setsAll.missed / Math.max(1, f.setsAll.tried));
       if (extra >= 1) score += extra;
     }
+    const drills = drillGap(type.id, stats);
+    if (drills) score += (drills.others - drills.rating) / 50;
     if (score === 0) continue;
-    out.push({ type, games, sets, score: score * (1 - Math.min(0.8, (stats.get(type.id)?.cleanLately ?? 0) / 50)) });
+    out.push({ type, games, sets, drills, score: score / (1 + (stats.get(type.id)?.lately ?? 0) / ROUND_SIZE) });
   }
   return out.sort((a, b) => b.score - a.score).slice(0, max);
 }
@@ -264,8 +304,9 @@ const REPEAT_AFTER = 3;
 /** Then it waits for the next round instead. */
 const MAX_TRIES = 4;
 /** Aim for about three out of four right: hard enough to learn from, easy enough to repeat a lot. */
-const EASIEST = 300;
-const HARDEST = 50;
+const BEST_FIT = [-300, -50] as const;
+/** Still useful. Puzzles in here are repeated before the drill turns to ones that are far too easy or hard. */
+const GOOD_FIT = [-400, 50] as const;
 
 export interface Round {
   type: string;
@@ -273,7 +314,7 @@ export interface Round {
   /** Earlier misses still to be served. */
   carry: string[];
   /** Puzzles done in this round, with the first result of each. */
-  first: Array<{ id: string; clean: boolean; ms: number }>;
+  first: Array<{ id: string; clean: boolean; ms: number; /** missed in an earlier round */ earlier?: boolean }>;
   /** Missed in this round. Each returns once `turn` has reached `from`. */
   again: Array<{ id: string; from: number; tries: number }>;
   turn: number;
@@ -282,10 +323,10 @@ export interface Round {
   ratingBefore: number;
 }
 
-export function newRound(type: string, stats: DrillStats | undefined, level: number, puzzles: Collection): Round {
+export function newRound(type: string, stats: DrillStats | undefined, level: number, pool: Pool): Round {
   return {
     type, size: ROUND_SIZE, turn: 0, first: [], again: [], skipped: [],
-    carry: (stats?.toRepeat ?? []).filter((id) => puzzles.byId.has(id)).slice(0, CARRY_OVER),
+    carry: (stats?.toRepeat ?? []).filter((id) => pool.has(id)).slice(0, CARRY_OVER),
     ratingBefore: stats?.rating ?? level,
   };
 }
@@ -295,30 +336,41 @@ export function newRound(type: string, stats: DrillStats | undefined, level: num
  * the training sets: those are never used here.
  */
 export function nextInRound(
-  round: Round, puzzles: Collection, rating: number, busy: Set<string>, drills = loadDrills(), random = Math.random
+  round: Round, pool: Pool, rating: number, busy: Set<string>, drills = loadDrills(), random = Math.random
 ): DrillPuzzle | null {
   const waiting = round.again.find((a) => a.from <= round.turn) ?? (round.first.length >= round.size ? round.again[0] : undefined);
-  if (waiting) return puzzles.byId.get(waiting.id) ?? null;
+  if (waiting) return pool.get(waiting.id) ?? null;
   if (round.first.length >= round.size) return null;
   const carried = round.carry.find((id) => !round.first.some((f) => f.id === id) && !round.skipped.includes(id));
-  if (carried) return puzzles.byId.get(carried) ?? null;
+  if (carried) return pool.get(carried) ?? null;
 
   const out = new Set([...round.first.map((f) => f.id), ...round.skipped, ...busy]);
-  const free = (puzzles.byType.get(round.type) ?? []).filter((p) => !out.has(p.id));
   const lastAt = new Map(drills.log.map((e) => [e[2], e[0]]));
+  const free = [...pool.values()].filter((p) => !out.has(p.id));
+  const within = ([from, to]: readonly [number, number]) => (p: DrillPuzzle) => p.rating >= rating + from && p.rating <= rating + to;
   const fresh = free.filter((p) => !lastAt.has(p.id));
-  if (fresh.length > 0) return pickNear(fresh, rating, random);
-  // Every puzzle of this type has been drilled: the longest ago comes first.
-  const oldest = free.sort((a, b) => lastAt.get(a.id)! - lastAt.get(b.id)!).slice(0, Math.max(1, Math.ceil(free.length / 4)));
-  return oldest.length > 0 ? pickNear(oldest, rating, random) : round.again.length > 0 ? puzzles.byId.get(round.again[0].id) ?? null : null;
+  const any = (list: DrillPuzzle[]) => list[Math.floor(random() * list.length)];
+
+  for (const fit of [BEST_FIT, GOOD_FIT]) {
+    const list = fresh.filter(within(fit));
+    if (list.length > 0) return any(list);
+  }
+  // All fitting ones were drilled: take them again, the longest ago first.
+  const again = free.filter(within(GOOD_FIT)).sort((a, b) => lastAt.get(a.id)! - lastAt.get(b.id)!);
+  if (again.length > 0) return any(again.slice(0, Math.ceil(again.length / 4)));
+  const nearest = (fresh.length > 0 ? fresh : free).sort((a, b) => Math.abs(a.rating - rating) - Math.abs(b.rating - rating)).slice(0, 5);
+  if (nearest.length > 0) return any(nearest);
+  return round.again.length > 0 ? pool.get(round.again[0].id) ?? null : null;
 }
 
-/** A random one a little below the rating; if there is none, one of the closest. */
-function pickNear(list: DrillPuzzle[], rating: number, random: () => number): DrillPuzzle {
-  const near = list.filter((p) => p.rating >= rating - EASIEST && p.rating <= rating - HARDEST);
-  const from = near.length > 0 ? near
-    : [...list].sort((a, b) => Math.abs(a.rating - rating + HARDEST) - Math.abs(b.rating - rating + HARDEST)).slice(0, 5);
-  return from[Math.floor(random() * from.length)];
+/** Will a miss now bring this puzzle back in the same round? */
+export function comesBack(round: Round, id: string): boolean {
+  return (round.again.find((a) => a.id === id)?.tries ?? 0) + 1 < MAX_TRIES;
+}
+
+/** Puzzles that fit the rating, to warn when a type has only a few. */
+export function fitting(pool: Pool, rating: number): number {
+  return [...pool.values()].filter((p) => p.rating >= rating + GOOD_FIT[0] && p.rating <= rating + GOOD_FIT[1]).length;
 }
 
 export function afterResult(round: Round, id: string, clean: boolean, ms: number): Round {
@@ -327,7 +379,8 @@ export function afterResult(round: Round, id: string, clean: boolean, ms: number
   const tries = (before?.tries ?? 0) + 1;
   const again = round.again.filter((a) => a.id !== id);
   if (!clean && tries < MAX_TRIES) again.push({ id, from: turn + REPEAT_AFTER, tries });
-  const first = round.first.some((f) => f.id === id) ? round.first : [...round.first, { id, clean, ms }];
+  const earlier = round.carry.includes(id);
+  const first = round.first.some((f) => f.id === id) ? round.first : [...round.first, { id, clean, ms, ...(earlier && { earlier }) }];
   return { ...round, turn, again, first };
 }
 

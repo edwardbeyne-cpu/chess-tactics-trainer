@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installBrowser, type FakeStorage } from "./browser-stub";
+import { ANALYSIS_VERSION } from "@/lib/game-analysis";
 import * as wp from "@/lib/woodpecker";
 
 let storage: FakeStorage;
@@ -47,7 +48,7 @@ describe("a new set", () => {
   it("mixes the player's own missed chances into every block", async () => {
     storage.setItem("ctt_custom_username", "tester");
     storage.setItem("ctt_game_analysis", JSON.stringify({
-      version: 2, username: "tester", analyzedAt: new Date().toISOString(), weaknesses: [{ pattern: "Pin" }],
+      version: ANALYSIS_VERSION, username: "tester", analyzedAt: new Date().toISOString(), weaknesses: [{ pattern: "Pin" }],
       missedTactics: Array.from({ length: 30 }, (_, i) => ({
         pattern: "Fork", fen: `6k1/5ppp/8/8/8/${i % 8 || ""}P${7 - (i % 8) || ""}/${i > 7 ? "P7" : "8"}/${i > 15 ? "1" : "R"}${i > 15 ? "R5K" : "6K"} w - - 0 1`,
         bestLine: ["a1a8"], playedSan: "h3", bestSan: "Ra8#", gameUrl: "https://example.test/g",
@@ -68,7 +69,7 @@ describe("new misses from later games", () => {
     const kept = set.puzzles.slice(0, 40).map((p) => p.id);
     storage.setItem("ctt_custom_username", "tester");
     storage.setItem("ctt_game_analysis", JSON.stringify({
-      version: 2, username: "tester", analyzedAt: new Date().toISOString(),
+      version: ANALYSIS_VERSION, username: "tester", analyzedAt: new Date().toISOString(),
       missedTactics: Array.from({ length: 10 }, (_, i) => ({
         pattern: "Fork", fen: `6k1/5ppp/8/8/8/${i % 8 || ""}P${7 - (i % 8) || ""}/${i > 7 ? "P7" : "8"}/R5K1 w - - 0 1`, bestLine: ["a1a8"],
       })),
@@ -272,7 +273,7 @@ describe("the player's level", () => {
     masterBlock(0);
     expect(wp.levelOffer(set)).toBeNull();
     rapid(1257);
-    expect(wp.levelOffer(set)).toEqual({ level: 1357, from: "rapid", rating: 1257, floor: 1200, ceiling: 1500, untried: 150 });
+    expect(wp.levelOffer(set)).toEqual({ level: 1357, from: "rapid", rating: 1257, floor: 1100, ceiling: 1500, untried: 150 });
     const done = set.puzzles.slice(0, 50).map((p) => p.id);
     expect(await wp.matchLevel(store, set.id)).toBe(150);
 
@@ -281,9 +282,30 @@ describe("the player's level", () => {
     expect(wp.summarize(after, wp.blockPuzzles(after, 0)).mastered).toBe(50);
     const rest = after.puzzles.slice(50).map((p) => p.rating);
     expect(rest).toEqual([...rest].sort((a, b) => a - b));
-    expect([rest[0] >= 1200, rest[149] <= 1500, new Set(after.puzzles.map((p) => p.id)).size]).toEqual([true, true, 200]);
+    expect([rest[0] >= 1100, rest[149] <= 1500, new Set(after.puzzles.map((p) => p.id)).size]).toEqual([true, true, 200]);
     expect(wp.levelOffer(after)).toBeNull();
     expect(await wp.matchLevel(store, set.id), "asked twice").toBe(0);
+  });
+
+  it("offers nothing for a set that reaches above the player's rating, or is meant to be hard", async () => {
+    appRating(1350, 0);
+    const { store, set } = await newSet(); // 1100 to 1500
+    rapid(1450);
+    expect(wp.levelOffer(set)).toBeNull();
+    rapid(1501);
+    const offer = wp.levelOffer(set)!;
+    expect(offer).toMatchObject({ floor: 1350, ceiling: 1750 });
+    const calculation = store.sets.find((s) => s.kind === "calculation")!;
+    calculation.ratingCeiling = 900;
+    expect(wp.levelOffer(calculation)).toBeNull();
+  });
+
+  it("builds a full set when the saved rating is damaged", async () => {
+    for (const damaged of ["{}", "5", "[]", '{"tacticsRating":null}']) {
+      storage.removeItem("ctt_woodpecker");
+      storage.setItem("ctt_tactics_rating", damaged);
+      expect((await newSet()).set.puzzles, damaged).toHaveLength(200);
+    }
   });
 
   it("does not ask again once the player has chosen", async () => {

@@ -517,7 +517,7 @@ export default function WoodpeckerTrainer() {
           <div style={{ color: "#fbbf24", fontWeight: 800, marginBottom: "0.3rem" }}>This set is below your level</div>
           <p style={{ color: "#cbd5e1", margin: "0 0 0.9rem", lineHeight: 1.55 }}>
             {`Your Chess.com ${offer.from} rating is ${offer.rating}, and these puzzles stop at ${set.ratingCeiling}. `}
-            {`The ${plural(offer.untried, "puzzle")} you haven't tried can go from ${offer.floor} to ${offer.ceiling} instead${set.kind === "speed" ? ", a little harder in each block" : ""}.`}
+            {`The ${plural(offer.untried, "puzzle")} you haven't tried can go from ${offer.floor} to ${offer.ceiling} instead, a little harder in each block.`}
           </p>
           <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
             <button disabled={busy} style={{ ...PRIMARY, padding: "0.65rem 1.1rem", fontSize: "0.95rem" }} onClick={() => void climbToLevel()}>

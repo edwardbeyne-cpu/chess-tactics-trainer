@@ -6,22 +6,25 @@
 
 const KEY = "ctt_drills";
 
-/** time, drill type, puzzle id, puzzle rating, 1 = solved without help, milliseconds. Short, because there will be thousands. */
-export type DrillEntry = [at: number, type: string, id: string, rating: number, clean: 0 | 1, ms: number];
+/**
+ * time, drill type, puzzle id, puzzle rating, 1 = solved without help,
+ * milliseconds, and in the first entry of a type the rating it starts from.
+ * Short, because there will be thousands. Entries never change, so the lists of
+ * two devices can simply be put together.
+ */
+export type DrillEntry = [at: number, type: string, id: string, rating: number, clean: 0 | 1, ms: number, level?: number];
 
 export interface DrillLog {
   version: 1;
-  /** When each type was first drilled, and the rating it started from. */
-  start: Record<string, [at: number, rating: number]>;
   log: DrillEntry[];
 }
 
 export function loadDrills(): DrillLog {
-  const empty: DrillLog = { version: 1, start: {}, log: [] };
+  const empty: DrillLog = { version: 1, log: [] };
   if (typeof window === "undefined") return empty;
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? "null") as DrillLog | null;
-    return saved?.version === 1 && Array.isArray(saved.log) && saved.start ? saved : empty;
+    return saved?.version === 1 && Array.isArray(saved.log) ? { version: 1, log: saved.log.filter(Array.isArray) } : empty;
   } catch {
     return empty;
   }
@@ -35,8 +38,8 @@ export function recordDrill(entry: { type: string; id: string; rating: number; c
   const drills = loadDrills();
   const last = drills.log.at(-1)?.[0] ?? 0;
   const at = Math.max(Date.now(), last + 1); // the order counts, even after the clock was set back
-  drills.start[entry.type] ??= [at, entry.level];
-  drills.log.push([at, entry.type, entry.id, entry.rating, entry.clean ? 1 : 0, Math.round(entry.ms)]);
+  const first = !drills.log.some((e) => e[1] === entry.type);
+  drills.log.push([at, entry.type, entry.id, entry.rating, entry.clean ? 1 : 0, Math.round(entry.ms), ...(first ? [Math.round(entry.level)] : [])] as DrillEntry);
   try {
     localStorage.setItem(KEY, JSON.stringify(drills));
     return true;
