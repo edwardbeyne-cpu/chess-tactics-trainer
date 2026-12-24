@@ -495,8 +495,8 @@ function detectDiscovered(afterFen: string, vacated: string, movedTo: string, ou
 
 /**
  * Classify the tactical motif of an engine best line, returning a display
- * label. Falls back to "Winning Captures" / "Checks" when no specific
- * motif is recognized.
+ * label. Falls back to the kind of move (capture, check, promotion, quiet)
+ * when no specific motif is recognized.
  */
 function classifyMotif(fen: string, pv: string[], mate: number | null): string {
   try {
@@ -552,7 +552,7 @@ function classifyMotif(fen: string, pv: string[], mate: number | null): string {
 
     if (firstMove.captured) return "Winning Captures";
     if (givesCheck) return "Checks";
-    return "Winning Captures";
+    return firstMove.promotion ? "Promotion" : "Quiet Moves";
   } catch {
     return "Winning Captures";
   }
@@ -695,6 +695,10 @@ async function scanGames(games: GameResult[], onProgress?: ProgressFn): Promise<
         done++;
         if (done % 10 === 0 || done === positions.length) onProgress?.(done, positions.length);
       }
+    } catch (err) {
+      // This engine couldn't start (slow download, little memory). The others
+      // take over its share; it only matters if none of them is left.
+      console.warn("[CTT] one engine dropped out of the scan", err);
     } finally {
       client.dispose();
     }
@@ -702,7 +706,9 @@ async function scanGames(games: GameResult[], onProgress?: ProgressFn): Promise<
 
   onProgress?.(0, positions.length);
   await Promise.all(Array.from({ length: engineCount() }, work));
-  if (positions.length > 0 && checked === 0) throw new Error("The chess engine could not check any positions.");
+  if (next < positions.length || (positions.length > 0 && checked === 0)) {
+    throw new Error("The chess engine could not check the games.");
+  }
 
   return {
     // Games arrive newest first, so this keeps the most recent misses on top.
@@ -762,19 +768,20 @@ export async function fetchRecentGames(
       `https://api.chess.com/pub/player/${username.toLowerCase()}/games/archives`,
       { headers: { Accept: "application/json" }, redirect: "follow" }
     );
-    if (!archivesRes.ok) return [];
+    if (!archivesRes.ok) throw new Error(`Chess.com answered ${archivesRes.status}`);
     const { archives } = (await archivesRes.json()) as { archives: string[] };
     if (!archives?.length) return [];
 
     const reversed = [...archives].reverse();
     const allGames: GameResult[] = [];
+    let failedMonths = 0;
 
     for (const archive of reversed) {
       if (allGames.length >= 50) break;
       const res = await fetch(archive, {
         headers: { Accept: "application/json" }, redirect: "follow",
       });
-      if (!res.ok) continue;
+      if (!res.ok) { failedMonths++; continue; }
       const { games } = (await res.json()) as {
         games: Array<{
           pgn: string;
@@ -788,8 +795,9 @@ export async function fetchRecentGames(
       if (!games?.length) continue;
 
       for (const g of [...games].reverse()) {
-        // Variants (Chess960, bughouse…) would be replayed from the wrong start.
-        if (!g.pgn || (g.rules && g.rules !== "chess")) continue;
+        // Variants and games from a set-up position would be replayed from the
+        // wrong start, giving positions that never happened.
+        if (!g.pgn || /\[FEN "/.test(g.pgn) || (g.rules && g.rules !== "chess")) continue;
         allGames.push({
           pgn: g.pgn,
           url: g.url,
@@ -803,6 +811,7 @@ export async function fetchRecentGames(
       }
     }
 
+    if (allGames.length === 0 && failedMonths > 0) throw new Error("Chess.com did not return any games");
     return allGames;
   }
 

@@ -2,7 +2,9 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
 import { Chess } from "chess.js";
-import { runGameAnalysis, type StoredGameAnalysis } from "@/lib/game-analysis";
+import type { StoredGameAnalysis } from "@/lib/game-analysis";
+import { getAnalysisState, startAnalysis } from "@/lib/analysis-runner";
+import { getUsername } from "@/lib/profile";
 import { getDailyTargetSettings, type MasteryPuzzle, type MasterySet } from "@/lib/storage";
 import { isBetaTester } from "@/lib/beta";
 import { TacticBoard, type TacticBoardProps, pickNextPuzzleIdx, MASTERY_TIME_LIMIT_MS } from "./TrainingSession";
@@ -642,189 +644,19 @@ async function buildCustomQueue(
 
 // ── Sub-components ─────────────────────────────────────────────────────────
 
-function ConnectState({
-  onConnect,
-}: {
-  onConnect: (platform: Platform, username: string) => void;
-}) {
-  const [showChesscomInput, setShowChesscomInput] = useState(false);
-  const [showLichessInput, setShowLichessInput] = useState(false);
-  const [chesscomUsername, setChesscomUsername] = useState('');
-  const [lichessUsername, setLichessUsername] = useState('');
-
-  const handleConnect = (platform: Platform, username: string) => {
-    if (!username.trim()) return;
-    onConnect(platform, username.trim());
-  };
-
+function ConnectState({ onAnalyze }: { onAnalyze: () => void }) {
   return (
-    <div style={{
-      maxWidth: '580px',
-      margin: '0 auto',
-      textAlign: 'center',
-    }}>
-      <div style={{ fontSize: '3rem', marginBottom: '1.5rem' }}>🎯</div>
-      <h2 style={{ color: '#e2e8f0', fontWeight: 'bold', fontSize: '1.75rem', marginBottom: '0.75rem' }}>
-        Train on Your Weaknesses
-      </h2>
-      <p style={{ color: '#94a3b8', lineHeight: 1.7, marginBottom: '2.5rem', fontSize: '1rem' }}>
-        Connect your Chess.com or Lichess account. We&apos;ll analyze your games, find the tactics
-        you miss most, and build you a custom puzzle queue.
+    <div style={{ maxWidth: '520px', margin: '2rem auto', backgroundColor: '#13132b', border: '1px solid #2e3a5c', borderRadius: '16px', padding: '1.75rem' }}>
+      <h1 style={{ color: '#e2e8f0', fontSize: '1.4rem', fontWeight: 800, margin: '0 0 0.5rem' }}>Custom Puzzles</h1>
+      <p style={{ color: '#94a3b8', lineHeight: 1.55, margin: '0 0 1.25rem' }}>
+        A separate drill made only of chances you missed in your own games. Training already mixes these into your set.
       </p>
-
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', maxWidth: '380px', margin: '0 auto' }}>
-        {/* Chess.com */}
-        {!showChesscomInput ? (
-          <button
-            onClick={() => { setShowChesscomInput(true); setShowLichessInput(false); }}
-            style={{
-              backgroundColor: '#1a1a2e',
-              border: '1px solid #2e3a5c',
-              borderRadius: '12px',
-              padding: '1rem 1.5rem',
-              color: '#e2e8f0',
-              fontSize: '1rem',
-              fontWeight: 'bold',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '0.75rem',
-              transition: 'border-color 0.15s',
-            }}
-            onMouseOver={e => (e.currentTarget.style.borderColor = '#4ade80')}
-            onMouseOut={e => (e.currentTarget.style.borderColor = '#2e3a5c')}
-          >
-            <span style={{ fontSize: '1.5rem' }}>♟</span>
-            Connect Chess.com
-          </button>
-        ) : (
-          <div style={{
-            backgroundColor: '#1a1a2e',
-            border: '1px solid #4ade80',
-            borderRadius: '12px',
-            padding: '1rem 1.5rem',
-          }}>
-            <div style={{ color: '#4ade80', fontSize: '0.8rem', fontWeight: 'bold', marginBottom: '0.6rem', textAlign: 'left' }}>
-              ♟ Chess.com Username
-            </div>
-            <div style={{ display: 'flex', gap: '0.5rem' }}>
-              <input
-                type="text"
-                value={chesscomUsername}
-                onChange={e => setChesscomUsername(e.target.value)}
-                onKeyDown={e => e.key === 'Enter' && handleConnect('chesscom', chesscomUsername)}
-                placeholder="your username"
-                autoFocus
-                style={{
-                  flex: 1,
-                  backgroundColor: '#0f0f1a',
-                  border: '1px solid #2e3a5c',
-                  borderRadius: '8px',
-                  padding: '0.6rem 0.8rem',
-                  color: '#e2e8f0',
-                  fontSize: '0.95rem',
-                  outline: 'none',
-                }}
-              />
-              <button
-                onClick={() => handleConnect('chesscom', chesscomUsername)}
-                disabled={!chesscomUsername.trim()}
-                style={{
-                  backgroundColor: chesscomUsername.trim() ? '#4ade80' : '#1e3a2e',
-                  color: chesscomUsername.trim() ? '#0f0f1a' : '#2e5a3e',
-                  border: 'none',
-                  borderRadius: '8px',
-                  padding: '0.6rem 1rem',
-                  fontWeight: 'bold',
-                  cursor: chesscomUsername.trim() ? 'pointer' : 'not-allowed',
-                  fontSize: '0.9rem',
-                }}
-              >
-                Analyze My Games →
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Lichess */}
-        {!showLichessInput ? (
-          <button
-            onClick={() => { setShowLichessInput(true); setShowChesscomInput(false); }}
-            style={{
-              backgroundColor: '#1a1a2e',
-              border: '1px solid #2e3a5c',
-              borderRadius: '12px',
-              padding: '1rem 1.5rem',
-              color: '#e2e8f0',
-              fontSize: '1rem',
-              fontWeight: 'bold',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '0.75rem',
-              transition: 'border-color 0.15s',
-            }}
-            onMouseOver={e => (e.currentTarget.style.borderColor = '#a78bfa')}
-            onMouseOut={e => (e.currentTarget.style.borderColor = '#2e3a5c')}
-          >
-            <span style={{ fontSize: '1.5rem' }}>🐴</span>
-            Connect Lichess
-          </button>
-        ) : (
-          <div style={{
-            backgroundColor: '#1a1a2e',
-            border: '1px solid #a78bfa',
-            borderRadius: '12px',
-            padding: '1rem 1.5rem',
-          }}>
-            <div style={{ color: '#a78bfa', fontSize: '0.8rem', fontWeight: 'bold', marginBottom: '0.6rem', textAlign: 'left' }}>
-              🐴 Lichess Username
-            </div>
-            <div style={{ display: 'flex', gap: '0.5rem' }}>
-              <input
-                type="text"
-                value={lichessUsername}
-                onChange={e => setLichessUsername(e.target.value)}
-                onKeyDown={e => e.key === 'Enter' && handleConnect('lichess', lichessUsername)}
-                placeholder="your username"
-                autoFocus
-                style={{
-                  flex: 1,
-                  backgroundColor: '#0f0f1a',
-                  border: '1px solid #2e3a5c',
-                  borderRadius: '8px',
-                  padding: '0.6rem 0.8rem',
-                  color: '#e2e8f0',
-                  fontSize: '0.95rem',
-                  outline: 'none',
-                }}
-              />
-              <button
-                onClick={() => handleConnect('lichess', lichessUsername)}
-                disabled={!lichessUsername.trim()}
-                style={{
-                  backgroundColor: lichessUsername.trim() ? '#a78bfa' : '#1e1a3a',
-                  color: lichessUsername.trim() ? '#0f0f1a' : '#3e3a5a',
-                  border: 'none',
-                  borderRadius: '8px',
-                  padding: '0.6rem 1rem',
-                  fontWeight: 'bold',
-                  cursor: lichessUsername.trim() ? 'pointer' : 'not-allowed',
-                  fontSize: '0.9rem',
-                }}
-              >
-                Analyze My Games →
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      <p style={{ color: '#475569', fontSize: '0.78rem', marginTop: '2rem' }}>
-        No sign-in required. Uses public APIs only. Your games are analyzed locally.
-      </p>
+      <button
+        onClick={onAnalyze}
+        style={{ backgroundColor: '#4ade80', color: '#0f0f1a', border: 'none', borderRadius: '10px', padding: '0.85rem 1.5rem', fontWeight: 800, fontSize: '0.95rem', cursor: 'pointer' }}
+      >
+        Build from my games
+      </button>
     </div>
   );
 }
@@ -1650,15 +1482,9 @@ export default function CustomPuzzles({ onTrainingStateChange }: CustomPuzzlesPr
               missedTactics: gameAnalysis.missedTactics?.length,
             });
 
-            // If analysis is empty or stale (0 games), re-run fresh analysis instead of showing empty results
-            if (!gameAnalysis.gameCount || gameAnalysis.gameCount === 0 || !gameAnalysis.weaknesses?.length) {
-              console.log('[CustomPuzzles] Analysis data is empty/stale, re-running fresh analysis');
-              // Fall through to trigger fresh runAnalysis below
-              setUsername(storedUsername);
-              setPlatform(storedPlatform);
-              // We'll let the outer catch trigger, then the code below will re-run analysis
-              throw new Error('Empty analysis data - re-running');
-            }
+            // Nothing to build from. ProfileGate keeps the analysis fresh, so
+            // running it again here would only give the same answer.
+            if (!gameAnalysis.gameCount || !gameAnalysis.weaknesses?.length) return;
             
             // Build missedByPattern from shared analysis - with fallback to missedTactics
             let missedByPattern: Record<string, number> = {};
@@ -1680,10 +1506,7 @@ export default function CustomPuzzles({ onTrainingStateChange }: CustomPuzzlesPr
             }
 
             // Only proceed if we have actual weakness data
-            if (Object.keys(missedByPattern).length === 0) {
-              console.log('[CustomPuzzles] No weakness data found even with fallback, re-running analysis');
-              throw new Error('No weakness data - re-running analysis');
-            }
+            if (Object.keys(missedByPattern).length === 0) return;
 
             // Build custom queue from existing analysis
             let customQueue: string[] = [];
@@ -1709,8 +1532,6 @@ export default function CustomPuzzles({ onTrainingStateChange }: CustomPuzzlesPr
             try {
               localStorage.setItem(CUSTOM_ANALYSIS_KEY, JSON.stringify(result));
               localStorage.setItem(CUSTOM_QUEUE_KEY, JSON.stringify(customQueue));
-              localStorage.setItem(CUSTOM_USERNAME_KEY, storedUsername);
-              localStorage.setItem(CUSTOM_PLATFORM_KEY, storedPlatform);
             } catch {
               // ignore storage errors
             }
@@ -1723,26 +1544,8 @@ export default function CustomPuzzles({ onTrainingStateChange }: CustomPuzzlesPr
               return;
             }
           } catch (err) {
-            // If parsing, validation, or queue building fails, try fresh analysis if we have username
+            // Stay on the start screen, where the player can build it themselves.
             console.log('[CustomPuzzles] Analysis loading failed:', err instanceof Error ? err.message : err);
-            if (storedUsername) {
-              console.log('[CustomPuzzles] Attempting fresh analysis for', storedUsername);
-              // Trigger fresh analysis with stored credentials
-              setUsername(storedUsername);
-              setPlatform(storedPlatform);
-              setPageState('analyzing');
-              setStatusMsg('Analyzing your games...');
-              try {
-                await runGameAnalysis(storedUsername, storedPlatform);
-                // After analysis completes, reload
-                setTimeout(() => loadAnalysis(), 500);
-              } catch (analysisErr) {
-                console.error('[CustomPuzzles] Fresh analysis failed:', analysisErr);
-                // Fall through to connect screen
-              }
-              return;
-            }
-            // If no stored username, continue to connect screen
           }
         }
       } catch {
@@ -1766,7 +1569,12 @@ export default function CustomPuzzles({ onTrainingStateChange }: CustomPuzzlesPr
     try {
       // Use the shared game analysis pipeline from lib/game-analysis.ts
       setStatusMsg('Analyzing your games...');
-      await runGameAnalysis(uname, plat);
+      if (!(await startAnalysis(uname))) {
+        setAnalysisError(getAnalysisState().phase === 'empty'
+          ? 'No games found on your Chess.com account yet.'
+          : "Couldn't check your games. Chess.com may be unreachable.");
+        return;
+      }
 
       if (cancelRef.current) return;
 
@@ -1870,8 +1678,6 @@ export default function CustomPuzzles({ onTrainingStateChange }: CustomPuzzlesPr
         localStorage.setItem(CUSTOM_ANALYSIS_KEY, JSON.stringify(result));
         localStorage.setItem(CUSTOM_QUEUE_KEY, JSON.stringify(customQueue));
         localStorage.setItem(CUSTOM_GENERATED_PUZZLES_KEY, JSON.stringify(generatedPuzzles));
-        localStorage.setItem(CUSTOM_USERNAME_KEY, uname);
-        localStorage.setItem(CUSTOM_PLATFORM_KEY, plat);
         saveCustomMastery(freshMastery);
       } catch {
         // ignore storage errors
@@ -1886,8 +1692,11 @@ export default function CustomPuzzles({ onTrainingStateChange }: CustomPuzzlesPr
     }
   }, []);
 
-  const handleConnect = useCallback((plat: Platform, uname: string) => {
-    runAnalysis(plat, uname);
+  // Always the signed-in player: a second name typed here used to replace the
+  // identity the whole app depends on.
+  const handleConnect = useCallback(() => {
+    const signedIn = getUsername();
+    if (signedIn) runAnalysis('chesscom', signedIn);
   }, [runAnalysis]);
 
   const handleCancel = useCallback(() => {
@@ -1929,7 +1738,7 @@ export default function CustomPuzzles({ onTrainingStateChange }: CustomPuzzlesPr
   return (
     <div>
       {pageState === 'connect' && (
-        <ConnectState onConnect={handleConnect} />
+        <ConnectState onAnalyze={handleConnect} />
       )}
       {pageState === 'analyzing' && (
         <AnalyzingState

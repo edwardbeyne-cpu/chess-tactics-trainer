@@ -133,7 +133,12 @@ function reconcile(store: WoodpeckerStore): WoodpeckerStore {
       changed = true;
     }
     if (set.unlockedBlocks === undefined) {
-      set.unlockedBlocks = 1;
+      // Stored before blocks existed. A finished set is open throughout, and
+      // anything missed in it since then comes back as a review.
+      set.unlockedBlocks = set.completedAt ? blockCount(set) : 1;
+      if (set.completedAt) {
+        for (const p of set.puzzles) if (!isMastered(p, rule)) p.dueAt = dayStart();
+      }
       changed = true;
     }
     if (unlockFinishedBlocks(set)) changed = true;
@@ -156,15 +161,26 @@ function scheduleBacklog(set: WoodpeckerSet): boolean {
   return waiting.length > 0;
 }
 
+let lastSaveWorked = true;
+
 /** Returns false when the browser refused to save (storage full or blocked). */
 export function saveStore(store: WoodpeckerStore): boolean {
   if (typeof window === "undefined") return false;
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify(store));
-    return true;
+    lastSaveWorked = true;
   } catch {
-    return false;
+    lastSaveWorked = false;
   }
+  return lastSaveWorked;
+}
+
+/**
+ * Pick up what another tab saved while we were busy. When saving is failing,
+ * the copy in memory is the newer one and must be kept.
+ */
+function syncFromSaved(store: WoodpeckerStore): void {
+  if (lastSaveWorked) store.sets = loadStore().sets;
 }
 
 /** Local midnight, `offsetDays` from today. Date maths keeps DST changes right. */
@@ -202,6 +218,13 @@ export function puzzleStatus(p: WoodpeckerPuzzle, rule: MasteryRule): PuzzleStat
 
 export function isMastered(p: WoodpeckerPuzzle, rule: MasteryRule): boolean {
   return puzzleStatus(p, rule) === "mastered";
+}
+
+/** Would requiring under 10 seconds restart the reviews of slower solves? */
+export function timeLimitRestartsReviews(set: WoodpeckerSet): boolean {
+  return set.puzzles.some(
+    (p) => (p.bestTimeMs ?? 0) >= MASTERY_MS && (p.dueAt != null || (p.reviewStage ?? 0) > 0)
+  );
 }
 
 /** Switch a set's mastery rule. Statuses are derived, so this is instant. */
@@ -334,6 +357,16 @@ export function learnedCount(store: WoodpeckerStore): number {
 
 // ── Sequencing ──────────────────────────────────────────────────────────────
 
+/** In a finished set a slipped puzzle waits for its date instead of practice. */
+function needsPractice(set: WoodpeckerSet, p: WoodpeckerPuzzle): boolean {
+  return !isMastered(p, setRule(set)) && (p.dueAt == null || !set.completedAt);
+}
+
+/** How many puzzles in the open blocks are still to be mastered by practice. */
+export function practiceLeft(set: WoodpeckerSet): number {
+  return set.puzzles.slice(0, unlockedBlocks(set) * BLOCK_SIZE).filter((p) => needsPractice(set, p)).length;
+}
+
 /**
  * Next unmastered puzzle at or after `from` within the open blocks, wrapping
  * round. Returns -1 when all of them are mastered.
@@ -341,12 +374,9 @@ export function learnedCount(store: WoodpeckerStore): number {
 export function nextIndex(set: WoodpeckerSet, from = set.cursor): number {
   const n = Math.min(set.puzzles.length, unlockedBlocks(set) * BLOCK_SIZE);
   if (n === 0) return -1;
-  const rule = setRule(set);
   for (let step = 0; step < n; step++) {
     const i = (from + step) % n;
-    const p = set.puzzles[i];
-    // A puzzle with a date is waiting for its review, not for practice.
-    if (!isMastered(p, rule) && p.dueAt == null) return i;
+    if (needsPractice(set, set.puzzles[i])) return i;
   }
   return -1;
 }
@@ -708,7 +738,7 @@ export async function generateSet(store: WoodpeckerStore, kind: SetKind): Promis
   };
   // Loading the puzzles took a moment. If another tab built this set
   // meanwhile, use that one and don't overwrite it.
-  store.sets = loadStore().sets;
+  syncFromSaved(store);
   const existing = store.sets.find((s) => s.kind === kind && s.setNumber === setNumber);
   if (existing) return existing;
   store.sets.push(set);
@@ -745,10 +775,13 @@ const HIGHEST_FLOOR = 2400;
  */
 export async function shiftDifficulty(store: WoodpeckerStore, setId: string, delta: number): Promise<number> {
   const cache = await loadCache();
-  store.sets = loadStore().sets;
+  syncFromSaved(store);
   const set = store.sets.find((s) => s.id === setId);
   if (!set) return 0;
-  const floor = Math.max(LOWEST_FLOOR, Math.min(HIGHEST_FLOOR, set.ratingFloor + delta));
+  // The limits stop a change; they never push a set the opposite way.
+  const floor = delta > 0
+    ? Math.max(set.ratingFloor, Math.min(HIGHEST_FLOOR, set.ratingFloor + delta))
+    : Math.min(set.ratingFloor, Math.max(LOWEST_FLOOR, set.ratingFloor + delta));
   const moved = floor - set.ratingFloor;
   const slots = set.puzzles.flatMap((p, i) => (p.attempts === 0 && p.source === "lichess" ? [i] : []));
   if (moved === 0 || slots.length === 0) return 0;

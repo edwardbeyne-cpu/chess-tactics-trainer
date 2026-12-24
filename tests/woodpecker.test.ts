@@ -214,6 +214,62 @@ describe("difficulty", () => {
   });
 });
 
+describe("difficulty limits", () => {
+  it("never move a set the opposite way", async () => {
+    const { store } = await newSet();
+    const calc = store.sets.find((s) => s.kind === "calculation")!;
+    calc.ratingFloor = 2500;
+    calc.ratingCeiling = 2800;
+    wp.saveStore(store);
+    expect(await wp.shiftDifficulty(store, calc.id, 100)).toBe(0);
+    expect(store.sets.find((s) => s.id === calc.id)!.ratingFloor).toBe(2500);
+  });
+});
+
+describe("months of random training", () => {
+  it.each([1, 2, 3])("never gets stuck or loses anything (player %i)", async (seed) => {
+    let x = seed * 7919;
+    const rand = () => { x = (x * 1103515245 + 12345) % 2147483648; return x / 2147483648; };
+    let { store } = await newSet();
+    let attempts = 0;
+    for (let day = 0; day < 120; day++) {
+      passDays(1);
+      store = wp.loadStore();
+      const set = wp.defaultSet(store, "speed")!;
+      for (let n = 0; n < 60; n++) {
+        const next = wp.nextUp(store, set);
+        if (!next) {
+          // Nothing to serve means everything is mastered or has a date.
+          for (const p of set.puzzles.slice(0, wp.unlockedBlocks(set) * 50)) {
+            expect(p.dueAt != null || wp.isLearned(p)).toBe(true);
+          }
+          expect(set.completedAt).not.toBeNull();
+          await wp.generateSet(store, "speed");
+          break;
+        }
+        if (next.mode === "practice") expect(wp.dueReviews(store, "speed")).toHaveLength(0);
+        const roll = rand();
+        if (roll > 0.97) { wp.skipPuzzle(store, next.setId, next.index); continue; }
+        attempts++;
+        wp.recordAttempt(store, {
+          setId: next.setId, index: next.index, isRetry: false, usedHint: roll > 0.93 && roll <= 0.97,
+          correct: roll < 0.85, solveTimeMs: roll < 0.7 ? FAST : SLOW,
+        });
+      }
+    }
+    const saved = wp.loadStore();
+    const all = saved.sets.flatMap((s) => s.puzzles);
+    expect(new Set(all.map((p) => p.id)).size).toBe(all.length);
+    expect(all.reduce((n, p) => n + p.attempts, 0)).toBe(attempts);
+    for (const s of saved.sets) {
+      for (const p of s.puzzles) {
+        if (wp.isMastered(p, wp.setRule(s))) expect(p.dueAt != null || wp.isLearned(p)).toBe(true);
+      }
+    }
+    expect(wp.learnedCount(saved)).toBeGreaterThan(50);
+  });
+});
+
 describe("saved data", () => {
   it("carries progress over from before blocks and reviews existed", async () => {
     const { store } = await newSet();
@@ -229,6 +285,40 @@ describe("saved data", () => {
     expect(wp.summarize(loaded.sets[0]).mastered).toBe(60);
     expect(wp.unlockedBlocks(loaded.sets[0])).toBe(2);
     expect(wp.reviewForecast(loaded, 4)).toEqual([20, 20, 20, 0]);
+  });
+
+  it("opens every block of a set finished before blocks existed, and returns later misses", async () => {
+    const { store, masterBlock } = await newSet();
+    [0, 1, 2, 3].forEach(masterBlock);
+    const old = JSON.parse(JSON.stringify(store));
+    for (const s of old.sets) {
+      delete s.unlockedBlocks;
+      for (const p of s.puzzles) { delete p.dueAt; delete p.reviewStage; }
+    }
+    old.sets[0].puzzles[3].bestTimeMs = null; // practised and missed after finishing
+    storage.setItem("ctt_woodpecker", JSON.stringify(old));
+    const loaded = wp.loadStore();
+    expect(wp.unlockedBlocks(loaded.sets[0])).toBe(4);
+    expect(wp.dueReviews(loaded, "speed").some((r) => r.index === 3)).toBe(true);
+  });
+
+  it("practises a miss at once in an unfinished set, even if it still carries a review date", async () => {
+    const { set, attempt } = await newSet();
+    attempt(0);
+    set.puzzles[0].bestTimeMs = null; // what an older version writes on a miss
+    expect(wp.nextIndex(set, 0)).toBe(0);
+    expect(wp.practiceLeft(set)).toBe(50);
+  });
+
+  it("keeps unsaved progress when building a set or changing difficulty with storage full", async () => {
+    const { store, set, attempt, masterBlock } = await newSet();
+    [0, 1, 2].forEach(masterBlock);
+    storage.full = true;
+    masterBlock(3);
+    await wp.generateSet(store, "speed");
+    expect(store.sets.find((s) => s.id === set.id)!.completedAt).not.toBeNull();
+    storage.full = false;
+    expect(attempt(0).saved).toBe(true);
   });
 
   it("says so when the browser cannot save", async () => {

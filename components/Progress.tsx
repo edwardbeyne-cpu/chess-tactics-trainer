@@ -10,7 +10,7 @@ import type { GamePhase, StoredGameAnalysis } from "@/lib/game-analysis";
 import { getAvatar, getRatings, getUsername, type PlatformRatings } from "@/lib/profile";
 import { getTacticsRatingData } from "@/lib/storage";
 import {
-  blockCount, blockPuzzles, defaultSet, learnedCount, loadStore, reviewForecast, setsOfKind, summarize,
+  blockCount, blockPuzzles, defaultSet, dueReviews, learnedCount, loadStore, reviewForecast, setsOfKind, summarize,
   unlockedBlocks, type WoodpeckerStore,
 } from "@/lib/woodpecker";
 
@@ -154,7 +154,7 @@ function Training({ store }: { store: WoodpeckerStore }) {
           );
         })}
       </div>
-      <div style={{ marginTop: "1.2rem" }}><TrainLink label={forecast[0] > 0 ? "Start reviews" : "Continue training"} /></div>
+      <div style={{ marginTop: "1.2rem" }}><TrainLink label={dueReviews(store, "speed").length > 0 ? "Start reviews" : "Continue training"} /></div>
     </div>
   );
 }
@@ -193,6 +193,7 @@ function Games({ analysis, run, onAgain }: { analysis: StoredGameAnalysis | null
   const status = run.phase === "checking"
     ? `Checking your games: ${run.done.toLocaleString()} of ${run.total.toLocaleString()} moves`
     : running ? "Getting your games…"
+    : run.phase === "empty" ? "No standard games found on this account yet."
     : run.phase === "failed" ? "The last check didn't finish. Chess.com may be unreachable." : null;
 
   const motifs = (analysis?.motifs ?? []).filter((m) => m.found + m.missed > 0);

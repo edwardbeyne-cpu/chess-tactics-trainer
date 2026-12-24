@@ -20,6 +20,7 @@ export type AnalysisState =
   | AnalysisProgress
   | { phase: "elsewhere" } // another tab is running it
   | { phase: "done" }
+  | { phase: "empty" } // the player has no games to check
   | { phase: "failed" };
 
 const HEARTBEAT_STALE_MS = 15_000;
@@ -87,7 +88,8 @@ export function startAnalysis(username: string): Promise<boolean> {
     setState({ phase: "fetching" });
     try { localStorage.setItem(ATTEMPT_KEY, String(Date.now())); } catch { /* quota */ }
     const ok = await runGameAnalysis(username, "chesscom", setState);
-    setState({ phase: ok ? "done" : "failed" });
+    const noGames = !ok && localStorage.getItem("ctt_analysis_status") === "empty";
+    setState({ phase: ok ? "done" : noGames ? "empty" : "failed" });
     return ok;
   })()
     .catch(() => {

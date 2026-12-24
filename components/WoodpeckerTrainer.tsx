@@ -3,14 +3,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TacticBoard } from "@/components/TacticBoard";
 import StockfishAnalysis from "@/components/StockfishAnalysis";
-import { getDailyTargetSettings, recordActivityToday, updateTacticsRating } from "@/lib/storage";
+import { downloadFile, getDailyTargetSettings, recordActivityToday, updateTacticsRating } from "@/lib/storage";
+import { buildFullBackup } from "@/lib/backup";
 import { getAnalysisState, loadAnalysis, startAnalysis, subscribeAnalysis, type AnalysisState } from "@/lib/analysis-runner";
 import { getUsername } from "@/lib/profile";
 import {
   BLOCK_SIZE, FAST_MS, MASTERY_MS, REVIEW_DAYS,
   addOwnGamePuzzles, blockCount, blockOf, blockPuzzles, defaultSet, deleteSet, difficultyAdvice, dueReviews, ensureActiveSets,
-  generateSet, importOwnPuzzles, isDue, isLearned, loadStore, nextUp, puzzleStatus, recordAttempt, setMasteryRule,
-  setRule, setsOfKind, shiftDifficulty, skipPuzzle, solvedToday, summarize, unlockedBlocks,
+  generateSet, importOwnPuzzles, isDue, isLearned, loadStore, nextUp, practiceLeft, puzzleStatus, recordAttempt,
+  setMasteryRule, setRule, setsOfKind, shiftDifficulty, skipPuzzle, solvedToday, summarize, timeLimitRestartsReviews,
+  unlockedBlocks,
   type AttemptOutcome, type MasteryRule, type NextUp, type PuzzleStatus, type SetKind, type WoodpeckerPuzzle,
   type WoodpeckerSet, type WoodpeckerStore,
 } from "@/lib/woodpecker";
@@ -176,6 +178,7 @@ type Screen = "loading" | "preparing" | "building" | "start" | "training";
 
 /** Tells the player what the attempt did and what happens to the puzzle now. */
 function describe(o: AttemptOutcome, r: { correct: boolean; usedHint: boolean; isRetry: boolean; ms: number }): { good: boolean; text: string } {
+  if (r.isRetry && r.usedHint) return { good: false, text: "Solved with a hint. You'll see it again for real." };
   if (r.isRetry) return { good: r.correct, text: r.correct ? "Solved on the retry. You'll see it again for real." : "Not that one either." };
   if (r.usedHint && !r.correct) return { good: false, text: "Solved with a hint. It comes back until you solve it alone." };
   if (!r.correct) return { good: false, text: o.wasReview ? "Missed. Back into practice." : "Missed. It comes back this block." };
@@ -313,9 +316,9 @@ export default function WoodpeckerTrainer() {
       recordActivityToday();
       setSessionSolved((n) => n + 1);
     }
-    if (outcome.unlockedBlock || outcome.setComplete) {
+    if (outcome.unlockedBlock && !outcome.setComplete) {
       setOpened(outcome.unlockedBlock);
-      return; // a milestone waits for the player
+      return; // a new block waits for the player
     }
     if (correct || usedHint) {
       if (advanceTimer.current) clearTimeout(advanceTimer.current);
@@ -342,17 +345,20 @@ export default function WoodpeckerTrainer() {
   const skip = useCallback(() => {
     if (!current) return;
     if (scoredRef.current) { advance(); return; }
+    // A click meant for "Next" that lands just after the board moved on.
+    if (Date.now() - startedAt < 500) return;
     const s = latest();
     skipPuzzle(s, current.setId, current.index);
     setStore(s);
     serveNext(s, selectedId);
-  }, [current, latest, advance, serveNext, selectedId]);
+  }, [current, startedAt, latest, advance, serveNext, selectedId]);
 
   // ── Set actions ──
   const selectSet = useCallback((id: string) => {
     setSelectedId(id);
     setCurrent(null);
     setShownBlock(null);
+    setOpened(null);
     setNotice(null);
     setScreen("start");
   }, []);
@@ -375,13 +381,24 @@ export default function WoodpeckerTrainer() {
     setBusy(false);
     setNotice(replaced
       ? `Swapped ${plural(replaced, "untried puzzle")} for ${delta < 0 ? "easier" : "harder"} ones.`
-      : "No untried puzzles left to swap.");
-    // The puzzle on the board may have been swapped out from under the clock.
-    if (screen === "training" && !scoredRef.current) serveNext(s, set.id);
-  }, [set, latest, screen, serveNext]);
+      : `These are already the ${delta < 0 ? "easiest" : "hardest"} puzzles available.`);
+  }, [set, latest]);
+
+  // A swap (here or in another tab) can replace the untried puzzle on the
+  // board. Only then does the clock start again.
+  const onBoard = useRef<{ serve: number; id: string } | null>(null);
+  useEffect(() => {
+    if (!puzzle) return;
+    const was = onBoard.current;
+    onBoard.current = { serve, id: puzzle.id };
+    if (was?.serve === serve && was.id !== puzzle.id) setStartedAt(Date.now());
+  }, [serve, puzzle]);
 
   const changeRule = useCallback((rule: MasteryRule) => {
     if (!set) return;
+    if (rule === "under10s" && timeLimitRestartsReviews(set) && !window.confirm(
+      "Puzzles you solved in over 10 seconds go back to practice, and their reviews start over. Continue?"
+    )) return;
     const s = latest();
     setMasteryRule(s, set.id, rule);
     setStore(s);
@@ -420,14 +437,14 @@ export default function WoodpeckerTrainer() {
   const betweenSessions = screen === "start";
   useEffect(() => {
     if (!betweenSessions) return;
-    const s = loadStore();
+    const s = latest();
     const live = defaultSet(s, "speed");
     const added = live ? addOwnGamePuzzles(s, live.id) : 0;
     if (added === 0) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setStore(s);
     setNotice(`Added ${plural(added, "missed chance")} from your latest games.`);
-  }, [betweenSessions, analysis.phase]);
+  }, [betweenSessions, analysis.phase, latest]);
 
   const due = useMemo(() => (store && set ? dueReviews(store, set.kind).length : 0), [store, set]);
 
@@ -446,12 +463,19 @@ export default function WoodpeckerTrainer() {
   const upNext = nextUp(store, set);
   const isReview = current?.mode === "review" && puzzle !== null;
   const untimed = (puzzleSet ? setRule(puzzleSet) : rule) === "anySolve";
+  const left = practiceLeft(set);
+  const boardSum = puzzleSet && current ? summarize(puzzleSet, blockPuzzles(puzzleSet, blockOf(current.index))) : openSum;
+  // Calculation puzzles are a separate, slower session with its own reviews.
+  const otherKind: SetKind = set.kind === "calculation" ? "speed" : "calculation";
+  const otherSet = defaultSet(store, otherKind);
+  const otherDue = dueReviews(store, otherKind).length;
   const gridBlock = shownBlock ?? (current && current.setId === set.id ? blockOf(current.index) : openBlock);
   const advice = set.kind === "own" ? null : difficultyAdvice(set);
   const training = screen === "training";
   const hasNewerSet = setsOfKind(store, set.kind).some((s) => s.setNumber > set.setNumber);
 
-  const milestone = set.completedAt && !upNext ? "set" : opened !== null ? "block" : null;
+  // A puzzle on the board always wins, so a finished set can still be practised.
+  const milestone = set.completedAt && !upNext && !(training && puzzle) ? "set" : opened !== null ? "block" : null;
 
   return (
     <div style={{ maxWidth: "1100px", margin: "0 auto", display: "flex", flexDirection: "column", gap: "0.9rem" }}>
@@ -462,8 +486,20 @@ export default function WoodpeckerTrainer() {
 
       {saveFailed && (
         <div role="alert" style={{ backgroundColor: "#2a1215", border: "1px solid #ef4444", borderRadius: "10px", padding: "0.8rem 1rem", color: "#fecaca", fontSize: "0.92rem", lineHeight: 1.5 }}>
-          Your progress isn&apos;t being saved: this browser&apos;s storage is full or blocked. Keep this tab open and{" "}
-          <a href="/app/settings#backup" target="_blank" style={{ color: "#ffffff" }}>free up space or download a backup</a>.
+          Your progress isn&apos;t being saved: this browser&apos;s storage is full or blocked. Keep this tab open and download a backup now.
+          It includes everything from this session.
+          <div style={{ marginTop: "0.6rem" }}>
+            <button
+              style={{ ...QUIET, color: "#ffffff", borderColor: "#ef4444" }}
+              onClick={() => downloadFile(
+                `chess-trainer-backup-${new Date().toISOString().slice(0, 10)}.json`,
+                buildFullBackup({ ctt_woodpecker: JSON.stringify(store) }),
+                "application/json"
+              )}
+            >
+              Download backup
+            </button>
+          </div>
         </div>
       )}
 
@@ -475,9 +511,9 @@ export default function WoodpeckerTrainer() {
           </h1>
           <p style={{ color: "#94a3b8", margin: "0 0 1rem", lineHeight: 1.55 }}>
             {due > 0 && upNext
-              ? `Puzzles you mastered, back to check they stuck. Then block ${openBlock + 1}: ${openSum.total - openSum.mastered} of ${openSum.total} left to master.`
+              ? `Puzzles you mastered, back to check they stuck.${left > 0 ? ` Then ${plural(left, "puzzle")} left to master in block ${openBlock + 1}.` : ""}`
               : upNext
-              ? `${openSum.total - openSum.mastered} of ${openSum.total} left to master. ${rule === "under10s" ? "Solve each one in under 10 seconds." : "Take as long as you need."}`
+              ? `${plural(left, "puzzle")} left to master. ${rule === "under10s" ? "Solve each one in under 10 seconds." : "Take as long as you need."}`
               : "Everything here is mastered or waiting for its next review."}
           </p>
           {upNext && (
@@ -496,8 +532,8 @@ export default function WoodpeckerTrainer() {
           </h1>
           <p style={{ color: "#cbd5e1", margin: "0 0 1rem", lineHeight: 1.55 }}>
             {milestone === "set"
-              ? `All ${sum.total} mastered. Their reviews keep coming back on schedule.`
-              : `Block ${opened} is open: 50 new puzzles. The last 50 come back for review from tomorrow.`}
+              ? `${sum.mastered} of ${sum.total} mastered. Reviews keep coming back on schedule. Click any square to practise it.`
+              : `Block ${opened} is open: ${plural(openSum.total - openSum.mastered, "puzzle")} to master. The last block comes back for review from tomorrow.`}
           </p>
           {milestone === "block" ? (
             <button style={PRIMARY} onClick={() => { setScreen("training"); advance(); }}>Start block {opened}</button>
@@ -507,6 +543,12 @@ export default function WoodpeckerTrainer() {
             </button>
           ) : null}
         </div>
+      )}
+
+      {!training && otherSet && otherDue > 0 && (
+        <button style={{ ...QUIET, alignSelf: "flex-start", padding: "0.7rem 1.1rem" }} onClick={() => selectSet(otherSet.id)}>
+          {otherKind === "calculation" ? plural(otherDue, "calculation review") : plural(otherDue, "speed review")} due
+        </button>
       )}
 
       {/* ── Board ── */}
@@ -527,7 +569,7 @@ export default function WoodpeckerTrainer() {
               <div aria-live="polite" style={{ fontSize: "0.86rem", fontWeight: message ? 600 : 400, lineHeight: 1.4, color: message ? (message.good ? "#4ade80" : "#fca5a5") : "#94a3b8" }}>
                 {message?.text ?? (isReview
                   ? `Check ${(puzzle.reviewStage ?? 0) + 1} of ${REVIEW_DAYS.length}`
-                  : `${openSum.mastered} of ${openSum.total} mastered`)}
+                  : `${boardSum.mastered} of ${boardSum.total} mastered`)}
               </div>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: "0.7rem", flexShrink: 0 }}>

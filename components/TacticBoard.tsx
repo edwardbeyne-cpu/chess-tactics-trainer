@@ -457,9 +457,12 @@ export function TacticBoard({ puzzleData, ratingLabel, onResult, onAdvance, onRe
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sidebarSettingsOpen]);
 
+  // Studying stops the countdown, and the board then waits for "Next".
+  const studiedRef = useRef(false);
+
   // Countdown tick
   useEffect(() => {
-    if (!timerActive || timeLeft <= 0 || timerLimit === 0) return;
+    if (!timerActive || timeLeft <= 0 || timerLimit === 0 || showAnalysis) return;
     const id = setInterval(() => {
       setTimeLeft((t) => {
         if (t <= 1) {
@@ -478,16 +481,17 @@ export function TacticBoard({ puzzleData, ratingLabel, onResult, onAdvance, onRe
     }, 1000);
     return () => clearInterval(id);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [timerActive, timerLimit]);
+  }, [timerActive, timerLimit, showAnalysis]);
 
   // Auto-advance 1.5s after time expires
   useEffect(() => {
-    if (status === "failed" && timeLeft === 0 && timerLimit > 0) {
+    if (showAnalysis) studiedRef.current = true;
+    if (status === "failed" && timeLeft === 0 && timerLimit > 0 && !studiedRef.current) {
       const id = setTimeout(() => onAdvance(), 1500);
       return () => clearTimeout(id);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, timeLeft]);
+  }, [status, timeLeft, showAnalysis]);
 
   const [isDesktop, setIsDesktop] = useState(false);
   const [boardWidth, setBoardWidth] = useState(460);

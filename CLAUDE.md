@@ -22,9 +22,10 @@ Next.js 16 (App Router), React 19, TypeScript, chess.js, chessground, Stockfish 
 - `npx tsc --noEmit`
 
 ## Deployment
-- Live: chesstacticstrainer.com, on **Vercel project `chess-tactics-trainer-v2`** (checked 2026-12-24). `chess-tactics-trainer` is an unused twin.
-- Pushing does not deploy. Run `vercel --prod --yes` from a checkout linked to the `-v2` project.
-- The app needs no environment variables and has never used Supabase.
+- Live: chesstacticstrainer.com, on Vercel project **`chess-tactics-trainer-v2`** in team **`home-help-navigators`** (checked 2026-12-24). `chess-tactics-trainer` is an unused twin, and the personal Vercel scope has no projects.
+- Pushing does not deploy: the project has no Git link. Link the checkout once with `vercel link --yes --scope home-help-navigators --project chess-tactics-trainer-v2`, then run `vercel --prod --yes`.
+- The app reads no environment variables. The Stripe, Supabase, Rewardful and Anthropic ones still set in Vercel are leftovers.
+- Supabase login and sync were tried on the unmerged branch `claude/keen-yonath` (April 2026).
 
 ## How it fits together
 ```

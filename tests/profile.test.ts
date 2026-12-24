@@ -42,6 +42,11 @@ describe("backup", () => {
     expect(storage.getItem("ctt_later")).toBeNull();
   });
 
+  it("can include progress the browser refused to save", () => {
+    storage.setItem("ctt_woodpecker", "old");
+    expect(parseBackup(buildFullBackup({ ctt_woodpecker: "new" }))!.keys.ctt_woodpecker).toBe("new");
+  });
+
   it("rejects other files", () => {
     expect(parseBackup("nope")).toBeNull();
     expect(parseBackup('{"format":"something-else","keys":{}}')).toBeNull();

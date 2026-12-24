@@ -134,7 +134,8 @@ export default function StockfishAnalysis({ fen, orientation, onClose, solution,
 
   useEffect(() => {
     const engine = new LiveEngine({
-      onLines: (at, lines) => setResult({ fen: at, lines, done: false }),
+      // Lines mean it is working, even if it was slow enough to be reported.
+      onLines: (at, lines) => { setError(null); setResult({ fen: at, lines, done: false }); },
       onDone: (at) => setResult((r) => (r.fen === at ? { ...r, done: true } : r)),
       onError: setError,
     });
