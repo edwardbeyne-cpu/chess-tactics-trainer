@@ -134,6 +134,8 @@ Every deploy installs `server/sync` (from `lambda.ts`); on a first deploy a plac
 the code is there. `tests/aws-sync.test.ts` checks that the code and the stack fit together. The app
 syncs because `.env.production` sets `NEXT_PUBLIC_SYNC=1`. What the handler can count on:
 
+(While the domain is still on Vercel, `vercel.json` passes `/api/sync/*` on to CloudFront.)
+
 - exports `handler`, payload format 2.0; imports are bundled, `@aws-sdk/*` comes with Lambda
 - the table's name in `SYNC_TABLE`; keys `pk` and `sk`, both strings. **Changing the keys later
   means a new table**, so settle this before the first real data.

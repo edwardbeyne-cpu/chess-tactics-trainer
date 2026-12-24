@@ -3,5 +3,8 @@
   "redirects": [
     { "source": "/app/train/:code([^/.]+)", "destination": "/app/train?code=:code", "permanent": false },
     { "source": "/train/:code([^/.]+)", "destination": "/app/train?code=:code", "permanent": false }
+  ],
+  "rewrites": [
+    { "source": "/api/sync/:path*", "destination": "https://d2r6igxw7m36gk.cloudfront.net/api/sync/:path*" }
   ]
 }

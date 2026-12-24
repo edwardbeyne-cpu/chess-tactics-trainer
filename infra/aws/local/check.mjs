@@ -150,11 +150,10 @@ await check("pages: clicking through the app without full page loads", async (vi
     await click(`nav a[href="${path}"]`);
     await page.until(`location.pathname === ${JSON.stringify(path)}`, path);
   }
-  await page.until(`document.querySelector('a[href="/app/patterns"]')`, "the tools list");
-  await click('a[href="/app/patterns"]');
-  await page.until("location.pathname === '/app/patterns' && /Smothered/.test(document.body.innerText)", "patterns");
-  await page.js("[...document.querySelectorAll('main *')].filter(e => /^Smothered/.test(e.innerText ?? '')).at(-1).click()");
-  await page.until("location.pathname === '/app/patterns/smotheredmate'", "a pattern page");
+  await click('nav a[href="/app/drills"]');
+  await page.until("document.querySelector('main a[href=\"/app/drills?type=smotheredMate\"]')", "the drills");
+  await click('main a[href="/app/drills?type=smotheredMate"]');
+  await page.until("location.search === '?type=smotheredMate' && [...document.querySelectorAll('button')].some(b => /^Start/.test(b.innerText) && !b.disabled)", "a drill with its puzzles");
   same(await page.js("return window.sameDocument === true"), true, "still the same document");
   same(page.problems, [], "console errors");
 });

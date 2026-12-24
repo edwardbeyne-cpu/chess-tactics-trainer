@@ -97,6 +97,10 @@ describe("static pages", () => {
     expect(vercel.redirects.map((r) => r.source)).toEqual(["/app/train/:code([^/.]+)", "/train/:code([^/.]+)"]);
   });
 
+  it("reach the sync API from Vercel, while the domain is still there", () => {
+    expect(vercel.rewrites).toEqual([{ source: "/api/sync/:path*", destination: expect.stringMatching(/^https:\/\/\w+\.cloudfront\.net\/api\/sync\/:path\*$/) }]);
+  });
+
   it("stop the upload for a file type without a known Content-Type", () => {
     writeExport(join(tmp, "out"), { "odd.xyz": "?" });
     expect(() => uploadPlan(join(tmp, "out"))).toThrow(/odd\.xyz/);

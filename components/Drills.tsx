@@ -347,14 +347,16 @@ function Playing({ type, round, puzzle, onResult, onNext, onSkip }: {
   const counted = round.first.some((f) => f.id === puzzle.id);
   return (
     <>
+      <style>{`@media (max-width: 760px) { .drill-status { min-height: 2.8em; } }`}</style>
       <div style={{ ...CARD, padding: "0.8rem 0 1rem" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.6rem", padding: "0 0.9rem 0.6rem" }}>
           <div style={{ minWidth: 0 }}>
             <div style={{ color: repeat ? "#fbbf24" : "#e2e8f0", fontWeight: 800, fontSize: "0.98rem" }}>
               {type.name} · {repeat ? "once more" : `${counted ? done : done + 1} of ${round.size}`}
             </div>
-            <div aria-live="polite" style={{ fontSize: "0.86rem", fontWeight: message ? 600 : 400, lineHeight: 1.4, color: message ? (message.good ? "#4ade80" : "#fca5a5") : "#94a3b8" }}>
-              {message?.text ?? (round.again.length > 0 ? `${round.again.length} to repeat` : type.what)}
+            {/* Room for two lines, so that the board stays where it is on a phone. */}
+            <div aria-live="polite" className="drill-status" style={{ fontSize: "0.86rem", fontWeight: message ? 600 : 400, lineHeight: 1.4, color: message ? (message.good ? "#4ade80" : "#fca5a5") : "#94a3b8" }}>
+              {message?.text ?? (round.again.length > 0 ? `${round.again.length} to repeat` : "Find the best move")}
             </div>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "0.7rem", flexShrink: 0 }}>
