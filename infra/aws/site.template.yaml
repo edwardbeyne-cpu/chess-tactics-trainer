@@ -304,8 +304,8 @@ Resources:
   # ── Sync API ───────────────────────────────────────────────────────────────
   #
   # An HTTP API rather than a Lambda function URL. CloudFront can only lock a
-  # function URL by signing requests, and the signature goes in the Authorization
-  # header the sync key needs. It would also make the browser send a hash of
+  # function URL by signing requests, and the signature replaces the browser's own
+  # Authorization header. It would also make the browser send a hash of
   # every request body. An HTTP API has neither problem at about $1 per million
   # requests. Its own address stays reachable, so the handler checks every request.
 
@@ -324,6 +324,8 @@ Resources:
       KeySchema:
         - {AttributeName: pk, KeyType: HASH}
         - {AttributeName: sk, KeyType: RANGE}
+      # Only the counters that limit new profiles have this attribute, never progress.
+      TimeToLiveSpecification: {AttributeName: forgetAt, Enabled: true}
 
   SyncLogs:
     Type: AWS::Logs::LogGroup
@@ -347,14 +349,14 @@ Resources:
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
+              # What server/sync uses; tests/aws-sync.test.ts compares the two.
               - Effect: Allow
                 Action:
                   - dynamodb:GetItem
+                  - dynamodb:BatchGetItem
                   - dynamodb:PutItem
                   - dynamodb:UpdateItem
                   - dynamodb:DeleteItem
-                  - dynamodb:ConditionCheckItem
-                  - dynamodb:Query
                 Resource: !GetAtt SyncTable.Arn
               - Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
@@ -373,7 +375,7 @@ Resources:
       Timeout: 10
       LoggingConfig: {LogGroup: !Ref SyncLogs}
       Environment:
-        Variables: {TABLE_NAME: !Ref SyncTable}
+        Variables: {SYNC_TABLE: !Ref SyncTable}
       # The first deploy cannot name a zip: the bucket it goes in does not exist yet.
       Code: !If
         - HasSyncCode

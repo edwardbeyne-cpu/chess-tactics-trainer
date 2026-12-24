@@ -105,6 +105,10 @@ scripts/deploy-aws.sh rollback    # put the previous upload back (again: swaps t
 scripts/deploy-aws.sh releases    # list uploads; rollback <name> picks one
 ```
 
+If a deploy or a rollback breaks off half-way, visitors may get a mix of two versions. Run it
+again. Or run `rollback`: after a broken deploy it puts the last good version back. Uploads that
+`releases` marks as incomplete cannot be made live.
+
 Settings that are not given keep their value, so `DOMAIN_STAGE` is only needed when it changes.
 A rollback covers the site files. The sync code and the data in the table are left alone.
 To undo a bad change to the data, restore the table to a point in time (up to 35 days back)
@@ -126,14 +130,17 @@ the browser would then never run the code that brings the progress along.
 
 ## 7. The sync code
 
-`SYNC_ENTRY=server/sync scripts/deploy-aws.sh deploy` installs it; until then a placeholder
-answers 501. What the handler can count on:
+`SYNC_ENTRY=server/sync scripts/deploy-aws.sh deploy` installs it (from `lambda.ts` in that
+folder); until then a placeholder answers 501. `tests/aws-sync.test.ts` checks that the code and
+the stack fit together. The app itself only syncs when it is built with `NEXT_PUBLIC_SYNC=1`, so
+from then on put that in front of every deploy. What the handler can count on:
 
 - exports `handler`, payload format 2.0; imports are bundled, `@aws-sdk/*` comes with Lambda
-- the table's name in `TABLE_NAME`; keys `pk` and `sk`, both strings. **Changing the keys later
+- the table's name in `SYNC_TABLE`; keys `pk` and `sk`, both strings. **Changing the keys later
   means a new table**, so settle this before the first real data.
-- may read, write, update, delete and query that table; no scans
-- the `Authorization` header arrives as sent
+- may get, batch-get, put, update and delete items in that table; no queries or scans
+- items with a time in `forgetAt` (in seconds) are removed after it. Never set it on progress.
+- the `Authorization` and `X-Sync-Secret` headers arrive as sent
 - **must not answer 403.** CloudFront turns every 403 into the site's 404 page. Use 401.
 - `sourceIp` is CloudFront's address, not the player's, so it is no use for limiting anyone
 - 10 requests a second at most, 10 seconds and 6 MB per request; a DynamoDB item holds 400 KB
@@ -166,8 +173,8 @@ avatars, moving progress from www, the deploy script against a stand-in `aws` co
 template with `cfn-lint`. Only a real deployment can show:
 
 - that AWS accepts the template, and how long it takes
-- that S3, CloudFront and API Gateway are really allowed to talk to each other, and that the
-  `Authorization` header arrives (the smoke test checks both)
+- that S3, CloudFront and API Gateway are really allowed to talk to each other, that the sync key
+  arrives, and that the function may read its table (the smoke test checks all three)
 - compression, HTTP/3, edge caching and invalidation
 - the certificate, the ALIAS record and email after the switch
 - Safari on the iPhone. If the app was added to the home screen from www, that icon has its own

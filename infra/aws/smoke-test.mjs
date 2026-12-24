@@ -43,12 +43,23 @@ const checks = {
     expect(/frame-ancestors https:\/\/www\./.test(r.headers.get("content-security-policy") ?? ""), "frame-ancestors is wrong");
     expect(!r.headers.get("x-frame-options"), "X-Frame-Options would block the handover");
   },
-  "sync API is reached, with its key": async () => {
-    const r = await get("/api/sync/smoke-test", { headers: { authorization: "Bearer smoke-test" } });
+  "sync API is reached, and can read its table": async () => {
+    // Asks for a profile nobody has, so there is nothing to see or to change.
+    const pull = (body) => get(`/api/sync/profiles/${"smoke-test".padEnd(22, "-")}/pull`, {
+      method: "POST", body: JSON.stringify(body),
+      headers: { "content-type": "application/json", authorization: "Bearer smoke-test", "x-sync-secret": "smoke-test".padEnd(43, "-") },
+    });
+    const r = await pull({ have: {} });
     expect(/json/.test(r.headers.get("content-type") ?? ""), `answered ${r.status} as ${r.headers.get("content-type")}; a 403 from the API shows up as the 404 page`);
-    if (r.status !== 501) { expect(r.status < 500, `status ${r.status}`); return; }
-    expect((await r.json()).authorizationReceived, "the Authorization header got lost on the way");
-    return "still the placeholder, which is fine until sync is installed";
+    if (r.status === 501) {
+      expect((await r.json()).authorizationReceived, "the Authorization header got lost on the way");
+      return "still the placeholder, which is fine until sync is installed";
+    }
+    expect(r.status === 401, `status ${r.status} instead of 401 for an unknown profile; a 503 means the table cannot be read`);
+    // Without its secret a request is a 401 before the table is asked. An
+    // incomplete request with a secret is a 400, so this tells the two apart.
+    const incomplete = await pull({});
+    expect(incomplete.status === 400, `the X-Sync-Secret header got lost on the way (status ${incomplete.status} instead of 400)`);
   },
 };
 

@@ -137,6 +137,8 @@ describe("the stack", () => {
 describe("scripts/deploy-aws.sh", () => {
   let site: Server;
   let address: string;
+  /** Stands in for the installed sync code; the placeholder when not set. */
+  let sync: ((event: { headers: Record<string, string>; body: string }) => Promise<{ statusCode: number; headers?: Record<string, string>; body: string }>) | undefined;
   const work = () => ({ s3: join(tmp, "s3"), live: join(tmp, "s3", "live") });
 
   beforeAll(async () => {
@@ -145,14 +147,16 @@ describe("scripts/deploy-aws.sh", () => {
       const folder = join(tmp, "live-clean");
       rmSync(folder, { recursive: true, force: true });
       cpSync(work().live, folder, { recursive: true, filter: (f) => !f.endsWith(".meta") });
-      const { status, headers, body } = await createSite({ folder })({ method: req.method, url: req.url, headers: req.headers });
+      const sent: Buffer[] = [];
+      for await (const chunk of req) sent.push(chunk as Buffer);
+      const { status, headers, body } = await createSite({ folder, sync: sync as Parameters<typeof createSite>[0]["sync"] })({ method: req.method, url: req.url, headers: req.headers, body: Buffer.concat(sent).toString() });
       res.writeHead(status, headers).end(req.method === "HEAD" ? undefined : body);
     });
     await new Promise<void>((r) => site.listen(0, "127.0.0.1", r));
     address = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
   });
   afterAll(() => { site.close(); });
-  beforeEach(() => { mkdirSync(join(tmp, "bin")); symlinkSync(join(ROOT, "tests/fake-aws.mjs"), join(tmp, "bin/aws")); });
+  beforeEach(() => { sync = undefined; mkdirSync(join(tmp, "bin")); symlinkSync(join(ROOT, "tests/fake-aws.mjs"), join(tmp, "bin/aws")); });
 
   function run(args: string[], env: Record<string, string> = {}): Promise<{ code: number; text: string }> {
     return new Promise((done) => {
@@ -160,8 +164,8 @@ describe("scripts/deploy-aws.sh", () => {
         env: {
           PATH: `${join(tmp, "bin")}:${process.env.PATH}`, HOME: tmp, TMPDIR: tmp, FAKE_AWS_DIR: tmp, FAKE_AWS_ACCOUNT: "111122223333",
           EXPECTED_AWS_ACCOUNT_ID: "111122223333", ALERT_EMAIL: "someone@example.com", OUT_DIR: join(tmp, "out"), SMOKE_ADDRESS: address, SMOKE_ATTEMPTS: "1",
-          // Set, so a developer's own infra/aws/.env has no say here.
-          DOMAIN_STAGE: "off", STACK_NAME: "test", AWS_PROFILE: "test", ...env,
+          // Not there, so a developer's own infra/aws/.env has no say here.
+          DEPLOY_ENV_FILE: join(tmp, "deploy.env"), DOMAIN_STAGE: "off", STACK_NAME: "test", AWS_PROFILE: "test", ...env,
         } as unknown as NodeJS.ProcessEnv,
       }, (error, stdout, stderr) => done({ code: error ? Number(error.code) : 0, text: stdout + stderr }));
     });
@@ -230,6 +234,92 @@ describe("scripts/deploy-aws.sh", () => {
     expect(r.text).toMatch(/files arrived/);
     expect(existsSync(work().live)).toBe(false);
   });
+
+  /** Deploys a version of the training page that says `text`. Releases are named by the second. */
+  async function deployPage(text: string, env: Record<string, string> = {}) {
+    await new Promise((r) => setTimeout(r, 1100));
+    writeExport(join(tmp, "out"), { "app/training.html": `<script src="/_next/static/chunks/one.js"></script>${text}` });
+    return run(["deploy", "--no-build"], env);
+  }
+  const page = () => live("app/training.html").replace(/.*>/, "");
+
+  it("goes back to the last good version when a deploy broke off half-way", async () => {
+    for (const text of ["A", "B"]) { const r = await deployPage(text); expect(r.code, r.text).toBe(0); }
+    const cut = { FAKE_AWS_FAIL: "s3 sync" }; // by then the pages have been copied
+    expect((await deployPage("C", cut)).code).not.toBe(0);
+    expect(page()).toBe("C");
+    const [a, b, c] = readdirSync(join(work().s3, "releases"), { withFileTypes: true }).filter((f) => f.isDirectory()).map((f) => f.name).sort();
+    expect((await run(["releases"])).text.trim().split("\n")).toEqual([a, `${b}  (last good one; rollback puts it back)`, `${c}  (only partly live)`]);
+
+    expect((await run(["rollback"])).code).toBe(0);
+    expect(page()).toBe("B");
+    // As if C had never happened.
+    expect((await run(["releases"])).text.trim().split("\n")).toEqual([`${a}  (previous)`, `${b}  (live)`, c]);
+
+    // A rollback that breaks off is finished by the next one, not undone.
+    expect((await run(["rollback"], cut)).code).not.toBe(0);
+    expect((await run(["rollback"])).code).toBe(0);
+    expect(page()).toBe("A");
+
+    // A deploy after a broken one still knows the last good version.
+    expect((await deployPage("D", cut)).code).not.toBe(0);
+    expect((await deployPage("E")).code).toBe(0);
+    expect(page()).toBe("E");
+    expect((await run(["rollback"])).code).toBe(0);
+    expect(page()).toBe("A");
+  }, 60_000);
+
+  it("has nothing to go back to when the very first deploy broke off", async () => {
+    expect((await deployPage("A", { FAKE_AWS_FAIL: "s3 sync" })).code).not.toBe(0);
+    expect((await run(["rollback"])).text).toMatch(/no earlier upload/);
+    expect((await deployPage("B")).code).toBe(0);
+    expect((await run(["rollback"])).text).toMatch(/no earlier upload/);
+  }, 30_000);
+
+  it("never puts an incomplete upload live", async () => {
+    expect((await deployPage("A")).code).toBe(0);
+    const before = readFileSync(join(work().s3, "releases/live.txt"), "utf8");
+    expect((await deployPage("B", { FAKE_AWS_FAIL: "--include _next/static/*.js" })).code).not.toBe(0);
+    const [a, b] = readdirSync(join(work().s3, "releases"), { withFileTypes: true }).filter((f) => f.isDirectory()).map((f) => f.name).sort();
+    expect(existsSync(join(work().s3, "releases", b, "index.html")), "pages go up before scripts").toBe(true);
+    expect((await run(["releases"])).text.trim().split("\n")).toEqual([`${a}  (live)`, `${b}  (incomplete upload)`]);
+    const r = await run(["rollback", b]);
+    expect(r.code).not.toBe(0);
+    expect(r.text).toMatch(/no complete upload/);
+    expect([page(), readFileSync(join(work().s3, "releases/live.txt"), "utf8")]).toEqual(["A", before]);
+  }, 30_000);
+
+  it("reads its settings file, and lets the environment win", async () => {
+    mkdirSync(join(tmp, "sync"));
+    for (const name of ["one", "two"]) writeFileSync(join(tmp, `sync/${name}.ts`), "export const handler = async () => ({ statusCode: 200 });");
+    writeFileSync(join(tmp, "deploy.env"), `SYNC_ENTRY=${join(tmp, "sync/one.ts")}\nSTACK_NAME=from-the-file\n`);
+    const fromFile = await run(["deploy", "--no-build", "--dry-run"]);
+    expect(fromFile.text).toMatch(/Packaging .*one\.ts/);
+    expect(fromFile.text).toContain("--stack-name test ");
+    expect((await run(["deploy", "--no-build", "--dry-run"], { SYNC_ENTRY: join(tmp, "sync/two.ts") })).text).toMatch(/Packaging .*two\.ts/);
+  }, 30_000);
+
+  it("takes lambda.ts from a folder that also has a handler.ts", async () => {
+    mkdirSync(join(tmp, "sync"));
+    writeFileSync(join(tmp, "sync/handler.ts"), "export const createSyncHandler = () => 200;");
+    writeFileSync(join(tmp, "sync/lambda.ts"), 'import { createSyncHandler } from "./handler.ts";\nexport const handler = async () => ({ statusCode: createSyncHandler() });');
+    const r = await run(["deploy", "--no-build", "--dry-run"], { SYNC_ENTRY: join(tmp, "sync") });
+    expect(r.code, r.text).toBe(0);
+    expect(r.text).toMatch(/Packaging .*lambda\.ts/);
+  }, 30_000);
+
+  const json = (statusCode: number) => ({ statusCode, headers: { "content-type": "application/json" }, body: "{}" });
+  it.each<[string, NonNullable<typeof sync>, RegExp]>([
+    ["passes when an unknown profile is looked up", async (e) => json(!e.headers["x-sync-secret"] || JSON.parse(e.body).have ? 401 : 400), /ok {4}sync/],
+    ["fails when the table cannot be read", async (e) => json(JSON.parse(e.body).have ? 503 : 400), /FAIL {2}sync.*503/],
+    ["fails when the request is not understood", async () => json(404), /FAIL {2}sync.*404/],
+    ["fails when the secret does not arrive", async () => json(401), /FAIL {2}sync.*X-Sync-Secret/],
+  ])("the sync check %s", async (_, installed, result) => {
+    sync = installed;
+    const r = await run(["deploy", "--no-build"]);
+    expect(r.text).toMatch(result);
+    expect(r.code === 0).toBe(result.source.startsWith("ok"));
+  }, 30_000);
 
   it("installs the sync handler: a stack with the placeholder first, then the code", async () => {
     mkdirSync(join(tmp, "sync"));

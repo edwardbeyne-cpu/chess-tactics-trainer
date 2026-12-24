@@ -20,7 +20,7 @@ Settings, from the environment or infra/aws/.env:
   ALERT_EMAIL              budget alerts; needed for the first deploy only
   DOMAIN_STAGE             off, certificate or on; stays as it is when not given
   SYNC_ENTRY               sync handler to install (a file, or a folder with
-                           index or handler); stays as it is when not given
+                           lambda, index or handler); stays as it is when not given
   STACK_NAME               default: chess-trainer
 TEXT
 }
@@ -41,14 +41,15 @@ for arg in "$@"; do
 done
 
 # Read as plain text rather than run as a script. What is already set wins.
-if [ -f infra/aws/.env ]; then
+ENV_FILE=${DEPLOY_ENV_FILE:-infra/aws/.env} # the tests name another one
+if [ -f "$ENV_FILE" ]; then
   while IFS='=' read -r name value || [ -n "$name" ]; do
     value=${value%$'\r'} value=${value#\"} value=${value%\"}
     case $name in
       EXPECTED_AWS_ACCOUNT_ID|AWS_PROFILE|ALERT_EMAIL|DOMAIN_STAGE|SYNC_ENTRY|STACK_NAME)
         if [ -z "${!name:-}" ] && [ -n "$value" ]; then export "$name=$value"; fi ;;
     esac
-  done < infra/aws/.env
+  done < "$ENV_FILE"
 fi
 
 STACK=${STACK_NAME:-chess-trainer}
@@ -107,7 +108,17 @@ find_site() {
 # Every upload goes to releases/<name>/ first and is then copied to live/. A
 # rollback is the same copy from an older release, so it is proven on every deploy.
 
-live_and_previous() { aws s3 cp "s3://$BUCKET/releases/live.txt" - 2>/dev/null || true; }
+# releases/live.txt: the live release and the one before it. While files are being
+# copied to live/ a second line names the release they come from, so that a copy
+# that broke off is not mistaken for a finished one.
+LIVE='' PREVIOUS='' UNFINISHED=''
+read_live() {
+  { read -r LIVE PREVIOUS; read -r UNFINISHED; } <<< "$(aws s3 cp "s3://$BUCKET/releases/live.txt" - 2>/dev/null || true)" || true
+}
+write_live() {
+  printf '%s %s\n%s\n' "$1" "$2" "$3" > "$WORK/live.txt"
+  change s3 cp "$WORK/live.txt" "s3://$BUCKET/releases/live.txt" --content-type text/plain --only-show-errors
+}
 
 upload_release() {
   local release=$1 pattern kind type cache filters
@@ -118,28 +129,33 @@ upload_release() {
     change s3 cp "$OUT/" "s3://$BUCKET/releases/$release/" --recursive "${filters[@]}" \
       --content-type "$type" --cache-control "$cache" --only-show-errors
   done < "$WORK/plan"
-  [ $DRY_RUN = 1 ] && return
-  local expected actual
-  expected=$(find "$OUT" -type f ! -name '.*' | wc -l | tr -d ' ')
-  actual=$(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix "releases/$release/" --query 'Contents[].Key' --output text | tr '\t' '\n' | grep -c . || true)
-  [ "$expected" = "$actual" ] || die "only $actual of $expected files arrived. The live site was not changed; run the deploy again."
+  if [ $DRY_RUN = 0 ]; then
+    local expected actual
+    expected=$(find "$OUT" -type f ! -name '.*' | wc -l | tr -d ' ')
+    actual=$(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix "releases/$release/" --query 'Contents[].Key' --output text | tr '\t' '\n' | grep -c . || true)
+    [ "$expected" = "$actual" ] || die "only $actual of $expected files arrived. The live site was not changed; run the deploy again."
+  fi
+  # Tells a rollback that nothing is missing. Next to the folder, or it would be copied to live/.
+  echo "$release" > "$WORK/complete"
+  change s3 cp "$WORK/complete" "s3://$BUCKET/releases/$release.complete" --content-type text/plain --only-show-errors
 }
 
 make_live() {
-  local release=$1 from="s3://$BUCKET/releases/$1" to="s3://$BUCKET/live" live='' previous=''
+  local release=$1 from="s3://$BUCKET/releases/$1" to="s3://$BUCKET/live" previous
   say "Making $release live"
-  if [ $DRY_RUN = 0 ]; then
-    read -r live previous <<< "$(live_and_previous)" || true
-    [ "$live" = "$release" ] || previous=$live
-  fi
+  if [ $DRY_RUN = 0 ]; then read_live; fi
+  if [ "$LIVE" = "$release" ]; then previous=$PREVIOUS; else previous=$LIVE; fi
+  # If this breaks off, the next rollback goes to the first name written here: the
+  # version a deploy was replacing, or the one a rollback was putting back.
+  if [ "$COMMAND" = rollback ]; then write_live "$release" "$previous" "$release"
+  else write_live "$LIVE" "$PREVIOUS" "$release"; fi
   # Scripts first and never deleted: pages that are open now still ask for the old ones.
   change s3 cp "$from/_next/static/" "$to/_next/static/" --recursive --only-show-errors
   # cp, not sync: two builds of a page can have the same size, and sync would skip it.
   change s3 cp "$from/" "$to/" --recursive --exclude '_next/static/*' --only-show-errors
   # With sizes equal by now, this only removes pages the release does not have.
   change s3 sync "$from/" "$to/" --delete --size-only --exclude '_next/static/*' --only-show-errors
-  echo "$release $previous" > "$WORK/live.txt"
-  change s3 cp "$WORK/live.txt" "s3://$BUCKET/releases/live.txt" --content-type text/plain --only-show-errors
+  write_live "$release" "$previous" ''
   if [ $DRY_RUN = 1 ]; then
     change cloudfront create-invalidation --distribution-id "$DISTRIBUTION" --paths '/*'
   else
@@ -195,11 +211,11 @@ show_certificate_records() {
 package_sync() {
   local entry=$SYNC_ENTRY name
   if [ -d "$entry" ]; then
-    for name in index.ts index.mjs index.js handler.ts handler.mjs handler.js; do
+    for name in lambda.ts index.ts index.mjs index.js handler.ts handler.mjs handler.js; do
       if [ -f "$entry/$name" ]; then entry=$entry/$name; break; fi
     done
   fi
-  [ -f "$entry" ] || die "SYNC_ENTRY=$SYNC_ENTRY is not a file, or a folder with index or handler in it."
+  [ -f "$entry" ] || die "SYNC_ENTRY=$SYNC_ENTRY is not a file, or a folder with lambda, index or handler in it."
   say "Packaging $entry"
   node infra/aws/bundle-sync.mjs "$entry" "$WORK/index.mjs" || die "the sync handler could not be packaged."
   SYNC_KEY=lambda/$(shasum -a 256 "$WORK/index.mjs" | cut -c1-16).zip
@@ -257,16 +273,16 @@ deploy() {
 rollback() {
   check_account
   find_site
-  local release=$WANTED live='' previous=''
+  local release=$WANTED
   if [ -z "$release" ]; then
     if [ $DRY_RUN = 1 ]; then release='<previous>'; else
-      read -r live previous <<< "$(live_and_previous)" || true
-      release=$previous
+      read_live
+      if [ -n "$UNFINISHED" ]; then release=$LIVE; else release=$PREVIOUS; fi
     fi
   fi
   [ -n "$release" ] || die "there is no earlier upload. See: scripts/deploy-aws.sh releases"
   if [ $DRY_RUN = 0 ]; then
-    aws s3api head-object --bucket "$BUCKET" --key "releases/$release/index.html" >/dev/null 2>&1 || die "there is no complete upload called $release."
+    aws s3api head-object --bucket "$BUCKET" --key "releases/$release.complete" >/dev/null 2>&1 || die "there is no complete upload called $release."
   fi
   make_live "$release"
   smoke_test
@@ -277,10 +293,18 @@ releases() {
   [ $DRY_RUN = 0 ] || die "releases only reads; it has no dry run."
   check_account
   BUCKET=$(output BucketName)
-  local live='' previous='' name
-  read -r live previous <<< "$(live_and_previous)" || true
-  aws s3 ls "s3://$BUCKET/releases/" | awk '$1 == "PRE" { sub("/", "", $2); print $2 }' | while read -r name; do
-    if [ "$name" = "$live" ]; then echo "$name  (live)"; elif [ "$name" = "$previous" ]; then echo "$name  (previous)"; else echo "$name"; fi
+  local list name note
+  read_live
+  list=$(aws s3 ls "s3://$BUCKET/releases/")
+  awk '$1 == "PRE" { sub("/", "", $2); print $2 }' <<< "$list" | while read -r name; do
+    note=''
+    if [[ $list != *" $name.complete"* ]]; then note='  (incomplete upload)'
+    elif [ -n "$UNFINISHED" ]; then
+      if [ "$name" = "$UNFINISHED" ]; then note='  (only partly live)'
+      elif [ "$name" = "$LIVE" ]; then note='  (last good one; rollback puts it back)'; fi
+    elif [ "$name" = "$LIVE" ]; then note='  (live)'
+    elif [ "$name" = "$PREVIOUS" ]; then note='  (previous)'; fi
+    echo "$name$note"
   done
 }
 

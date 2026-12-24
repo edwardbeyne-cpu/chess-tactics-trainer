@@ -2,6 +2,7 @@
 /**
  * Stands in for the `aws` command, so the deploy script can be tested without an
  * account. Keeps a pretend bucket in FAKE_AWS_DIR/s3 and logs every call.
+ * FAKE_AWS_FAIL: the connection is lost at the first call containing these words.
  */
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -13,6 +14,7 @@ const option = (name) => { const i = args.indexOf(name); return i < 0 ? null : a
 const stackFile = join(dir, "stack.json");
 const stack = () => (existsSync(stackFile) ? JSON.parse(readFileSync(stackFile, "utf8")) : null);
 const fail = (message) => { console.error(message); process.exit(254); };
+if (process.env.FAKE_AWS_FAIL && args.join(" ").includes(process.env.FAKE_AWS_FAIL)) fail("Could not connect to the endpoint URL");
 
 const s3 = (url) => join(dir, "s3", url.replace("s3://test-bucket/", ""));
 const isRemote = (url) => url.startsWith("s3://");

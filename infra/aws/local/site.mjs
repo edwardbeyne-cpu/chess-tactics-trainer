@@ -31,7 +31,7 @@ function securityHeaders(policy, domain) {
 
 /**
  * `sync` stands in for the Lambda; by default it is the template's placeholder.
- * @param {{ folder: string, domain?: string, sync?: (event: object) => Promise<{ statusCode?: number, headers?: Record<string, string>, body?: string }> }} options
+ * @param {{ folder: string, domain?: string, sync?: (event: object) => Promise<{ statusCode?: number, headers?: Record<string, string>, body?: string, isBase64Encoded?: boolean }> }} options
  * @returns {(request: { method?: string, url?: string, headers: object, body?: string }) => Promise<{ status: number, headers: Record<string, string>, body: Buffer }>}
  */
 export function createSite({ folder, domain = "chesstacticstrainer.com", sync }) {
@@ -64,7 +64,7 @@ export function createSite({ folder, domain = "chesstacticstrainer.com", sync })
       body: request.body,
       isBase64Encoded: false,
     });
-    return { status: result.statusCode ?? 200, headers: result.headers ?? {}, body: Buffer.from(result.body ?? "") };
+    return { status: result.statusCode ?? 200, headers: result.headers ?? {}, body: Buffer.from(result.body ?? "", result.isBase64Encoded ? "base64" : "utf8") };
   }
 
   return async function respond(request) {
