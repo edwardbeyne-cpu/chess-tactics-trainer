@@ -1164,13 +1164,14 @@ export interface TacticsRatingData {
   updatedAt?: number;            // when the rating last changed
 }
 
+/** Only until the level from Chess.com is known (see seedLevel in lib/profile.ts, which starts at the same number). */
 function defaultTacticsRating(): TacticsRatingData {
   return {
-    tacticsRating: 800,
-    tacticsRatingStart: 800,
+    tacticsRating: 1200,
+    tacticsRatingStart: 1200,
     tacticsRatingHistory: [],
     totalPuzzlesRated: 0,
-    lastMilestoneAt: 800,
+    lastMilestoneAt: 1200,
   };
 }
 

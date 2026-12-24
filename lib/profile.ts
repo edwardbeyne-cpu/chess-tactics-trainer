@@ -19,11 +19,18 @@ const RATINGS_REFRESH_MS = 24 * 60 * 60 * 1000;
 
 const DEFAULT_LEVEL = 1200;
 const DEFAULT_DAILY_GOAL = 20;
+const TACTICS_KEY = "ctt_tactics_rating";
 /**
- * Chess.com only publishes the highest puzzle rating ever reached. That is a
- * best day, not a current level, so training starts a little below it.
+ * The puzzle level sits a little above the player's rapid rating. Blitz ratings
+ * usually run lower than rapid, so they get more added.
  */
-const PEAK_TO_LEVEL = 100;
+const RAPID_TO_LEVEL = 100;
+const BLITZ_TO_LEVEL = 200;
+/**
+ * Only for players without rated games. Chess.com publishes just the highest
+ * puzzle rating ever reached, which is far above what someone solves in seconds.
+ */
+const PEAK_TO_LEVEL = 400;
 
 export interface PlatformRatings {
   bullet: number | null;
@@ -78,14 +85,48 @@ export function normalizeUsername(input: string): string {
   return last.replace(/^@/, "").toLowerCase();
 }
 
+export interface GameLevel {
+  level: number;
+  /** The rating it comes from, to tell the player. */
+  from: "rapid" | "blitz";
+  rating: number;
+}
+
+const clampLevel = (n: number) => Math.max(800, Math.min(2400, Math.round(n)));
+
+/** The puzzle level that fits these game ratings. The better of the two counts: the other may be barely played. */
+export function levelFromGames(ratings: Partial<PlatformRatings> | null): GameLevel | null {
+  const options = ([["rapid", RAPID_TO_LEVEL], ["blitz", BLITZ_TO_LEVEL]] as const).flatMap(([from, extra]) => {
+    const rating = ratings?.[from];
+    return typeof rating === "number" && rating > 0 ? [{ level: clampLevel(rating + extra), from, rating }] : [];
+  });
+  return options.sort((a, b) => b.level - a.level)[0] ?? null;
+}
+
 export function estimateLevel(stats: ChessComStats | null): number {
-  const clamp = (n: number) => Math.max(800, Math.min(2400, Math.round(n)));
+  const games = levelFromGames({ rapid: stats?.chess_rapid?.last?.rating, blitz: stats?.chess_blitz?.last?.rating });
+  if (games) return games.level;
   const peak = stats?.tactics?.highest?.rating;
-  if (typeof peak === "number" && peak > 0) return clamp(peak - PEAK_TO_LEVEL);
-  // No puzzle history: game ratings run well below puzzle ratings, so bump.
-  const game = stats?.chess_rapid?.last?.rating ?? stats?.chess_blitz?.last?.rating;
-  if (typeof game === "number" && game > 0) return clamp(game + 300);
-  return DEFAULT_LEVEL;
+  return typeof peak === "number" && peak > 0 ? clampLevel(peak - PEAK_TO_LEVEL) : DEFAULT_LEVEL;
+}
+
+/**
+ * Start the puzzle rating at `level`, unless puzzles were already rated from
+ * another start. Older versions could save a username without any rating, or
+ * with a guess of 800 that had nothing to do with the player.
+ */
+function seedLevel(level: number): void {
+  try {
+    const saved = JSON.parse(localStorage.getItem(TACTICS_KEY) ?? "null") as { tacticsRating?: number; totalPuzzlesRated?: number } | null;
+    if (saved?.totalPuzzlesRated || saved?.tacticsRating === level) return;
+  } catch { /* unreadable: start over */ }
+  localStorage.setItem(TACTICS_KEY, JSON.stringify({
+    tacticsRating: level,
+    tacticsRatingStart: level,
+    tacticsRatingHistory: [],
+    totalPuzzlesRated: 0,
+    lastMilestoneAt: level,
+  }));
 }
 
 /** null = unreachable, "missing" = Chess.com says there is no such player. */
@@ -124,7 +165,7 @@ export function saveLatestRatings(latest: Partial<Record<"rapid" | "blitz" | "bu
   try { localStorage.setItem(RATINGS_KEY, JSON.stringify({ ...saved, ...latest })); } catch { /* quota */ }
 }
 
-/** What the app expects to find once it knows the player. Keeps an existing level and goal. */
+/** What the app expects to find once it knows the player. Keeps a level that was trained for, and the goal. */
 function savePlayer(username: string, level: number): void {
   localStorage.setItem(USERNAME_KEY, username);
   localStorage.setItem("ctt_custom_platform", "chesscom");
@@ -132,15 +173,7 @@ function savePlayer(username: string, level: number): void {
   localStorage.setItem("ctt_calibration_complete", "true");
   localStorage.setItem("ctt_sub_tier", "2");
   localStorage.setItem("subscription_status", "active");
-  if (!localStorage.getItem("ctt_tactics_rating")) {
-    localStorage.setItem("ctt_tactics_rating", JSON.stringify({
-      tacticsRating: level,
-      tacticsRatingStart: level,
-      tacticsRatingHistory: [],
-      totalPuzzlesRated: 0,
-      lastMilestoneAt: level,
-    }));
-  }
+  seedLevel(level);
   if (!localStorage.getItem("ctt_daily_target")) {
     localStorage.setItem("ctt_daily_target", JSON.stringify({ dailyGoal: DEFAULT_DAILY_GOAL }));
   }
@@ -193,10 +226,16 @@ export function disconnectProfile(): void {
 export function refreshProfile(): void {
   const username = getUsername();
   if (!username) return;
+  const known = levelFromGames(getRatings());
+  try { if (known) seedLevel(known.level); } catch { /* quota */ }
   const stamp = Number(localStorage.getItem(RATINGS_STAMP) ?? 0);
   if (Date.now() - stamp > RATINGS_REFRESH_MS) {
     void fetchJson<ChessComStats>(`${username}/stats`).then((stats) => {
-      try { if (stats && stats !== "missing") saveRatings(stats); } catch { /* quota */ }
+      try {
+        if (!stats || stats === "missing") return;
+        saveRatings(stats);
+        seedLevel(estimateLevel(stats));
+      } catch { /* quota */ }
     });
   }
   if (!getAvatar()) {

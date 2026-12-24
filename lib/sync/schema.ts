@@ -10,6 +10,7 @@
  * silently dropped it would lose progress.
  */
 
+import type { DrillEntry } from "@/lib/drill-log";
 import type { StoredGameAnalysis } from "@/lib/game-analysis";
 import type { TacticsRatingData } from "@/lib/storage";
 import type { WoodpeckerPuzzle, WoodpeckerSet } from "@/lib/woodpecker";
@@ -48,12 +49,15 @@ export interface SyncDoc {
   level: TacticsRatingData | null;
   settings: Partial<Record<SettingKey, Stamped>>;
   analysis: StoredGameAnalysis | null;
+  /** Every drill attempt of every device, in order. Entries are only ever added. */
+  drills: DrillEntry[];
 }
 
 /**
  * On the wire a document is split into parts, so that solving one puzzle
  * uploads a few kilobytes and not the whole history: "meta", "analysis", and
  * for every set a "layout" (the puzzles) and a "progress" (what was done).
+ * Drill attempts travel by month, "drills:2026-12".
  */
 export type PartKey = string;
 
@@ -109,6 +113,7 @@ export const LIMITS = {
   puzzlesPerSet: 5000,
   /** One part, as JSON text. */
   partChars: 4_000_000,
+  drillsPerMonth: 50_000,
 };
 
 // ── Checks ──────────────────────────────────────────────────────────────────
@@ -227,7 +232,10 @@ function checksAt(now: number, ahead: number) {
     }), 2000),
   });
 
-  return { meta, analysis, layout, progress, level };
+  const entry = [past, text(40, /^[A-Za-z\d]+$/), text(20, /^\w+$/), rating, oneOf(0, 1), ms, optional(rating)];
+  const drills = list((v) => Array.isArray(v) && v.length >= 6 && v.length <= 7 && entry.every((check, i) => check(v[i])), LIMITS.drillsPerMonth);
+
+  return { meta, analysis, layout, progress, level, drills };
 }
 
 export function isValidLevel(level: unknown, now: number): boolean {
@@ -246,6 +254,12 @@ function isValidSetting(key: SettingKey, value: string): boolean {
   return Object.values(parsed).every((v) => flag(v) || num(-1e6, 1e6)(v) || text(40)(v));
 }
 
+/** The entries that would be accepted. One damaged entry must not keep back the rest. */
+export function validDrills(entries: DrillEntry[], now: number): DrillEntry[] {
+  const { drills } = checksAt(now, DAY_MS);
+  return entries.filter((e) => drills([e]) && e[0] > 0);
+}
+
 export function settingIsValid(key: SettingKey, value: string): boolean {
   return value.length <= 4000 && isValidSetting(key, value);
 }
@@ -260,8 +274,12 @@ export function parseSetPart(key: string): { half: "layout" | "progress"; setId:
   return (half === "layout" || half === "progress") && SET_ID.test(setId) ? { half, setId } : null;
 }
 
+/** The month in UTC, so that every device puts an attempt in the same part. */
+export const drillsPart = (at: number): PartKey => `drills:${new Date(at).toISOString().slice(0, 7)}`;
+export const isDrillsPart = (key: string): boolean => /^drills:\d{4}-\d\d$/.test(key);
+
 export function isPartKey(key: string): boolean {
-  return key === "meta" || key === "analysis" || parseSetPart(key) !== null;
+  return key === "meta" || key === "analysis" || isDrillsPart(key) || parseSetPart(key) !== null;
 }
 
 /**
@@ -272,6 +290,7 @@ export function isValidPart(key: string, value: unknown, now: number, ahead = DA
   const checks = checksAt(now, ahead);
   if (key === "meta") return checks.meta(value);
   if (key === "analysis") return checks.analysis(value);
+  if (isDrillsPart(key)) return checks.drills(value) && (value as DrillEntry[]).every((e) => drillsPart(e[0]) === key);
   const part = parseSetPart(key);
   if (!part) return false;
   if (part.half === "progress") {

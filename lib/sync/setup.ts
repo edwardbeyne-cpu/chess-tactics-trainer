@@ -7,7 +7,7 @@ import { newCredentials, newDeviceName, newEpochId, newSecret } from "./link";
 import {
   fixFutureDates, hasProgress, keepSafetyCopy, peekLocal, readLink, readLocal, writeLink, writeLocal, writeState, type Link,
 } from "./local";
-import { emptyDoc, mergeDocs, wasTried } from "./merge";
+import { emptyDoc, mergeDocs, mergeDrills, wasTried } from "./merge";
 import { fromParts, UnreadableData } from "./parts";
 import type { SyncDoc } from "./schema";
 
@@ -163,9 +163,9 @@ export async function completeJoin(engine: SyncEngine, preview: JoinPreview, kee
       if (plan === "ask") copy("This device's progress from before it was linked", here);
       const imported = here.sets.filter((s) => s.kind === "own");
       const knownIds = new Set(shared.sets.map((s) => s.id));
-      const next = plan === "ask" ? shared
+      const next = plan === "ask" ? { ...shared, drills: mergeDrills(here.drills, shared.drills) }
         // Nothing trained here yet, but puzzles imported from a file cannot be built again.
-        : plan === "take" ? mergeDocs(shared, { ...emptyDoc(), epoch: shared.epoch, sets: imported })
+        : plan === "take" ? mergeDocs(shared, { ...emptyDoc(), epoch: shared.epoch, sets: imported, drills: here.drills })
         : mergeDocs(shared, {
           ...here,
           epoch: shared.epoch,

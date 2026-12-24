@@ -430,7 +430,7 @@ export default function CCTTrainer() {
               Start with Fork →
             </Link>
             <Link
-              href="/app/patterns"
+              href="/app/drills"
               style={{
                 display: "inline-block",
                 backgroundColor: "#1a1a2e",

@@ -9,6 +9,7 @@ holds nothing else. Only the certificate for the domain is in us-east-1, where C
 | --- | --- |
 | `site.template.yaml` | the whole stack |
 | `../../scripts/deploy-aws.sh` | deploy, rollback, list uploads, request the certificate (`--dry-run` contacts nobody) |
+| `puzzles.template.yaml`, `puzzles/` | keeps the Lichess puzzles and picks the ones for the drills |
 | `smoke-test.mjs` | asks a live address for one of everything |
 | `local/` | imitation of S3 and CloudFront: `npm start` serves it, `npm run check:site` tests every page in Chrome |
 
@@ -143,7 +144,19 @@ syncs because `.env.production` sets `NEXT_PUBLIC_SYNC=1`. What the handler can 
 - `sourceIp` is CloudFront's address, not the player's, so it is no use for limiting anyone
 - 10 requests a second at most, 10 seconds and 6 MB per request; a DynamoDB item holds 400 KB
 
-## 8. Cost
+## 8. The drill puzzles
+
+`public/drills/*.json` is picked from the whole Lichess puzzle database, by a function that runs on AWS. The database
+itself stays in the site bucket under `puzzles/`, which visitors can't see. No particular computer is needed for it.
+
+```bash
+scripts/update-puzzles.sh            # pick again, after changing infra/aws/puzzles/select.mjs
+scripts/update-puzzles.sh --fetch    # also get the newest database first; Lichess sends it slowly
+```
+
+It is a stack of its own, `chess-trainer-puzzles`. Keeping the database costs about 1 cent a month, a run almost nothing.
+
+## 9. Cost
 
 An estimate from December 2026, in US dollars without tax, for one player on three devices, a few
 deploys a week and under 5 GB of traffic. **Check it against the pricing pages** for
@@ -164,7 +177,7 @@ DynamoDB depends most on the sync code. Saving 300 KB counts as 300 writes, so d
 each of 100 puzzles a day is about 900,000 writes, or $0.56 a month. Storing one small item per
 puzzle would make it next to nothing.
 
-## 9. Not proven until it runs on AWS
+## 10. Not proven until it runs on AWS
 
 Tested here: every page, old links, reloads, 404s, the security policy with the real engine and
 avatars, moving progress from www, the deploy script against a stand-in `aws` command, and the

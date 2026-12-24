@@ -32,11 +32,12 @@ Next.js 16 (App Router), React 19, TypeScript, chess.js, chessground, Stockfish 
 ## How it fits together
 ```
 ProfileGate            asks for a Chess.com username, then renders the app
-lib/profile.ts         username, ratings, starting level (peak puzzle rating − 100)
+lib/profile.ts         username, ratings, puzzle level (rapid rating + 100)
 lib/analysis-runner.ts one analysis at a time, progress, other-tab and crash handling
 lib/game-analysis.ts   checks every move of the last 50 games with Stockfish
 lib/woodpecker.ts      sets, blocks, reviews, difficulty: all training rules live here
 lib/stockfish-client.ts StockfishClient (batch) and LiveEngine (study panel)
+lib/drills.ts          drill types, recommendation, rounds; lib/drill-log.ts keeps every drill attempt
 lib/backup.ts          full backup and restore
 lib/rating-history.ts  Chess.com rating over time, rebuilt from public game archives
 lib/sync/              device sync: engine.ts runs it, merge.ts has the rules, local.ts reads and writes this browser
@@ -45,16 +46,23 @@ lib/home-address.ts    moves progress from www to the bare domain, once
 infra/aws/             the AWS stack and its runbook; scripts/deploy-aws.sh deploys it
 
 /app/training          WoodpeckerTrainer → TacticBoard, StockfishAnalysis (study panel)
+/app/drills            Drills: one tactic at a time, recommended from games and sets
 /app/training-plan     Progress → ImprovementCharts (mastered, puzzle rating, Chess.com rating on one timeline)
 /app/settings          Settings, including links to the extra tools
 ```
-Extra tools (Threat Detection, Drill Tactics, Custom Puzzles, Tools, Dashboard) are off the menu and linked from Settings. `TrainingSession.tsx`, `TrainingPlan.tsx` and `lib/fsrs.ts` belong to the older design; only the extra tools use them.
+Extra tools (Threat Detection, Custom Puzzles, Tools, Dashboard) are off the menu and linked from Settings. `TrainingSession.tsx`, `TrainingPlan.tsx` and `lib/fsrs.ts` belong to the older design; only the extra tools use them.
 
 ## Training rules
 - Mastered: a clean solve (no hint, not a retry) under 10 seconds. Calculation sets: any clean solve.
 - Reviews 1, 3, 7 and 21 days after mastering, served before new practice. A miss, hint or slow solve sends the puzzle back to practice. After the fourth review it is learned.
 - Opening the study panel before solving counts as a miss: it shows the answer.
+- Set 1 climbs from 250 below the level to 150 above it, in four blocks. Each later set starts 100 to 200 above the last one.
 - Set 1 is built after the game analysis finishes. Missed chances from later analyses replace untried puzzles in the current set.
+
+## Drills
+- Separate from the sets: drill attempts never change a set, a review or the puzzle level. Drills skip puzzles that are in a set, and new sets skip puzzles that were drilled.
+- Only the attempts are stored (`ctt_drills`). Ratings, accuracy and what to repeat are worked out from them.
+- Recommended first: the tactic missed most in the player's games, and the one that goes wrong in the sets more than average.
 
 ## Gotchas
 1. **Never import `@/data/lichess-puzzles` at the top level** of anything Training uses. It is ~3 MB. Use `await import()` inside a function.

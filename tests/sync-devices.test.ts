@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeStorage } from "./browser-stub";
 import { buildFullBackup, parseBackup, restoreBackup } from "@/lib/backup";
+import { loadDrills, recordDrill } from "@/lib/drill-log";
+import { drillStats } from "@/lib/drills";
 import { getTacticsRatingData, updateTacticsRating } from "@/lib/storage";
 import { SyncEngine } from "@/lib/sync/engine";
 import { linkUrl, parseLink } from "@/lib/sync/link";
@@ -79,6 +81,14 @@ class Device {
       this.attempt(next.setId, store.sets.find((s) => s.id === next.setId)!.puzzles[next.index].id, over);
     }
   }
+
+  drill(type: string, count: number, clean = true) {
+    for (let n = 0; n < count; n++) {
+      pass(1);
+      this.on(() => recordDrill({ type, id: `${type}${loadDrills().log.length}${Math.round(Math.random() * 1e6)}`, rating: 1300, clean, ms: 5000, level: 1357 }));
+    }
+  }
+  get drills() { return this.on(() => loadDrills().log); }
 
   async share() {
     await this.on(() => turnOn(this.engine));
@@ -533,7 +543,7 @@ describe("a puzzle on the board", () => {
     phone.attempt(phone.set.id, board.id);
     phone.on(release);
     expect(applied).toHaveBeenCalledOnce();
-    expect(phone.set.ratingFloor).toBe(1600);
+    expect(phone.set.ratingFloor).toBe(1350);
     expect(phone.set.puzzles.find((p) => p.id === board.id)).toMatchObject({ attempts: 1, solves: 1 });
     expect(phone.set.puzzles).toHaveLength(200);
     await phone.sync();
@@ -943,3 +953,98 @@ function dayKey(): string {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
+
+describe("drills", () => {
+  it("add up across devices, also after days offline", async () => {
+    const laptop = await new Device().build();
+    laptop.drill("fork", 5);
+    await laptop.share();
+    const phone = new Device();
+    await phone.join(laptop);
+    expect(phone.drills).toHaveLength(5);
+
+    laptop.online = phone.online = false;
+    laptop.drill("fork", 4, false);
+    pass(3 * 24 * 3600);
+    phone.drill("fork", 3);
+    phone.drill("pin", 2);
+    expect([await laptop.sync(), await phone.sync()]).toEqual(["offline", "offline"]);
+    laptop.online = phone.online = true;
+    await laptop.sync(); await phone.sync(); await laptop.sync();
+
+    expect(laptop.drills).toHaveLength(14);
+    expect(phone.drills).toEqual(laptop.drills);
+    const stats = (d: Device) => Object.fromEntries(drillStats({ version: 1, log: d.drills }));
+    expect(stats(phone)).toEqual(stats(laptop));
+    expect(stats(phone).fork).toMatchObject({ startRating: 1357, tried: 12, clean: 8 });
+  });
+
+  it.each<["here" | "shared"]>([["here"], ["shared"]])("are never the price of choosing a side (keeping %s)", async (keep) => {
+    const laptop = await new Device().build();
+    laptop.train(10);
+    laptop.drill("fork", 3);
+    await laptop.share();
+    const phone = await new Device().build();
+    phone.train(5);
+    phone.drill("pin", 2);
+    expect((await phone.join(laptop, keep)).plan).toBe("ask");
+    await laptop.sync(); await phone.sync();
+    expect(laptop.drills).toHaveLength(5);
+    expect(phone.drills).toEqual(laptop.drills);
+    expect(mastered(laptop)).toBe(keep === "here" ? 5 : 10);
+  });
+
+  it("done before a device has any set come along when it joins", async () => {
+    const laptop = await new Device().build();
+    laptop.train(3);
+    await laptop.share();
+    const phone = new Device();
+    phone.storage.setItem("ctt_custom_username", "tester");
+    phone.drill("fork", 4);
+    expect((await phone.join(laptop)).plan).toBe("take");
+    await laptop.sync();
+    expect(laptop.drills).toHaveLength(4);
+  });
+
+  it("from a clock that was hours ahead are dated now, in their order", async () => {
+    const laptop = await new Device().build();
+    await laptop.share();
+    await withClock(5 * HOUR, () => laptop.drill("fork", 3, false));
+    laptop.drill("fork", 1);
+    const ids = laptop.drills.map((e) => e[2]);
+    expect(await laptop.sync()).toBe("ok");
+    expect(laptop.drills.map((e) => e[2])).toEqual(ids);
+    expect(Math.max(...laptop.drills.map((e) => e[0]))).toBeLessThan(Date.now() + MINUTE);
+    const phone = new Device();
+    await phone.join(laptop);
+    expect(phone.drills).toEqual(laptop.drills);
+  });
+
+  it("with a damaged entry do not stop the rest", async () => {
+    const laptop = await new Device().build();
+    laptop.drill("fork", 2);
+    const saved = JSON.parse(laptop.storage.getItem("ctt_drills")!);
+    laptop.storage.setItem("ctt_drills", JSON.stringify({ ...saved, log: [["x"], null, ...saved.log, [1, "fork", "<b>", 1300, 1, 5]] }));
+    await laptop.share();
+    expect(laptop.phase).toBe("ok");
+    const phone = new Device();
+    await phone.join(laptop);
+    expect(phone.drills).toHaveLength(2);
+  });
+
+  it("only send the current month again", async () => {
+    const laptop = await new Device().build();
+    laptop.drill("fork", 3);
+    pass(20 * 24 * 3600);
+    laptop.drill("fork", 3);
+    await laptop.share();
+    const parts = async () => (await serverStore.read(laptop.on(() => readLink()!.profile)))!.parts;
+    const before = Object.entries(await parts());
+    laptop.drill("fork", 1);
+    await laptop.sync();
+    const after = await parts();
+    const changed = before.filter(([key, part]) => after[key].hash !== part.hash).map(([key]) => key);
+    expect(before.map(([key]) => key).filter((k) => k.startsWith("drills:")).sort()).toEqual(["drills:2026-12", "drills:2027-01"]);
+    expect(changed).toEqual(["drills:2027-01"]);
+  });
+});

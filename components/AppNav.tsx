@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 
 const mainNavItems: Array<{ href: string; label: string }> = [
   { href: "/app/training", label: "Training" },
+  { href: "/app/drills", label: "Drills" },
   { href: "/app/training-plan", label: "Progress" },
 ];
 
@@ -25,9 +26,10 @@ export default function AppNav() {
         scrollbarWidth: "none",
       }}
     >
-      <style>{`nav::-webkit-scrollbar { display: none; }`}</style>
+      <style>{`nav::-webkit-scrollbar { display: none; } @media (max-width: 430px) { .nav-long { display: none; } }`}</style>
       <Link
         href="/app/training"
+        aria-label="Chess Trainer"
         style={{
           color: "#e2e8f0",
           fontWeight: "bold",
@@ -41,7 +43,7 @@ export default function AppNav() {
           whiteSpace: "nowrap",
         }}
       >
-        ♔ <span style={{ color: "#4ade80" }}>Chess</span>Trainer
+        ♔ <span className="nav-long"><span style={{ color: "#4ade80" }}>Chess</span> Trainer</span>
       </Link>
 
       <div style={{ display: "flex", gap: "0.1rem", flex: 1, overflowX: "auto", scrollbarWidth: "none" }}>

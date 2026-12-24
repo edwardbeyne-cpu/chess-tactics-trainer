@@ -7,12 +7,13 @@
 
 import type { StoredGameAnalysis } from "@/lib/game-analysis";
 import { buildFullBackup } from "@/lib/backup";
+import { DRILLS_KEY, loadDrills, type DrillEntry } from "@/lib/drill-log";
 import { adoptPlayer } from "@/lib/profile";
 import type { TacticsRatingData } from "@/lib/storage";
 import { loadStore, saveStore, type WoodpeckerStore } from "@/lib/woodpecker";
-import { NO_EPOCH, wasTried } from "./merge";
+import { mergeDrills, NO_EPOCH, wasTried } from "./merge";
 import { tidySet } from "./parts";
-import { isValidLevel, isValidPart, MAX_AHEAD_MS, SETTING_KEYS, settingIsValid, type SyncDoc } from "./schema";
+import { isValidLevel, isValidPart, MAX_AHEAD_MS, validDrills, SETTING_KEYS, settingIsValid, type SyncDoc } from "./schema";
 
 const LINK_KEY = "ctt_sync_link";
 const STATE_KEY = "ctt_sync_state";
@@ -85,7 +86,7 @@ export function forgetLink(): void {
 
 /** Raw text of everything that syncs, to notice changes without parsing. */
 export function savedText(): Array<string | null> {
-  return ["ctt_woodpecker", LEVEL_KEY, ANALYSIS_KEY, ...SETTING_KEYS].map((k) => localStorage.getItem(k));
+  return ["ctt_woodpecker", LEVEL_KEY, ANALYSIS_KEY, DRILLS_KEY, ...SETTING_KEYS].map((k) => localStorage.getItem(k));
 }
 
 // ── Reading ─────────────────────────────────────────────────────────────────
@@ -151,12 +152,25 @@ export function fixFutureDates(serverNow: number): void {
   if (level) fix(level, ["updatedAt"]);
   if (Array.isArray(level?.tacticsRatingHistory)) for (const h of level.tacticsRatingHistory) fix(h, ["at"]);
   const analysis = readJson<StoredGameAnalysis>(ANALYSIS_KEY);
+  const { log } = loadDrills();
   try {
     if (changed) localStorage.setItem(LEVEL_KEY, JSON.stringify(level));
+    if (log.some((e) => e[0] > limit)) {
+      // One after the other, because their order counts.
+      saveDrills(log.map((e, i) => (e[0] > limit ? [now + i, ...e.slice(1)] as DrillEntry : e)));
+    }
     if (analysis && Date.parse(analysis.analyzedAt) > limit) {
       localStorage.setItem(ANALYSIS_KEY, JSON.stringify({ ...analysis, analyzedAt: new Date(now).toISOString() }));
     }
   } catch { /* full: tried again at the next sync */ }
+}
+
+const saveDrills = (log: DrillEntry[]) => setIfChanged(DRILLS_KEY, JSON.stringify({ version: 1, log }));
+
+/** The attempts in the order every device puts them in. */
+function readDrills(now: number): DrillEntry[] {
+  const good = validDrills(loadDrills().log, now);
+  return mergeDrills(good, good);
 }
 
 function readLevel(now: number): TacticsRatingData | null {
@@ -218,6 +232,7 @@ function read(device: string, now: number, save: boolean): SyncDoc {
     level: readLevel(now),
     settings: readSettings(now, save),
     analysis: analysis && isValidPart("analysis", analysis, now) ? analysis : null,
+    drills: readDrills(now),
   };
 }
 
@@ -251,6 +266,7 @@ export function writeLocal(doc: SyncDoc, device: string): boolean {
       if (setting) setIfChanged(key, setting.value);
     }
     writeState({ settings: doc.settings });
+    if (doc.drills.length > 0) saveDrills(doc.drills);
     if (doc.level) setIfChanged(LEVEL_KEY, JSON.stringify({ ...readJson<object>(LEVEL_KEY), updatedAt: undefined, ...doc.level }));
   } catch {
     return false;

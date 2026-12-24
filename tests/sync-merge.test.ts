@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { DrillEntry } from "@/lib/drill-log";
 import { emptyDoc, mergeDocs, putBack, wasTried } from "@/lib/sync/merge";
 import { fromParts, toParts, UnreadableData } from "@/lib/sync/parts";
 import type { SyncDoc } from "@/lib/sync/schema";
@@ -66,6 +67,9 @@ function randomDoc(r: Random): SyncDoc {
       version: 2, platform: "chesscom" as const, username: "tester", analyzedAt: new Date(1e12 + r.int(3) * 1000).toISOString(),
       gameCount: r.int(3), missedTactics: [], strengths: [], weaknesses: [], recommendation: "",
     })),
+    drills: Array.from({ length: 6 }, (_, i): DrillEntry => [
+      1e12 + r.int(4) * 20 * 86_400_000 + i, r.pick(["fork", "pin"]), `p${r.int(3)}`, 1300, r.chance(0.5) ? 1 : 0, 5000, ...(i ? [] : [1357]) as [number?],
+    ]).filter(() => r.chance(0.6)).sort((x, y) => x[0] - y[0]),
   };
 }
 
@@ -179,8 +183,10 @@ describe("combining devices", () => {
     const r = random(9);
     const old: SyncDoc = { ...randomDoc(r), epoch: { at: 1, id: "e1" } };
     const chosen: SyncDoc = { ...randomDoc(r), epoch: { at: 2, id: "e2" } };
-    expect(mergeDocs(old, chosen)).toBe(chosen);
-    expect(mergeDocs(chosen, old)).toBe(chosen);
+    const { drills, ...rest } = mergeDocs(old, chosen);
+    expect({ ...rest, drills: chosen.drills }).toEqual(chosen);
+    expect(mergeDocs(chosen, old)).toEqual({ ...rest, drills });
+    for (const entry of [...old.drills, ...chosen.drills]) expect(drills, "drills add up in any case").toContainEqual(entry);
   });
 
   it("keeps the newest rating and the history of both", () => {

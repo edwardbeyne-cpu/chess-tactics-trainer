@@ -1,0 +1,71 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Chess trainer: keeps the Lichess puzzle database in the site bucket and picks the
+  drill puzzles from it. Apart from the site, so it can be removed at any time.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Parameters:
+  BucketName:
+    Type: String
+    Description: The site bucket. Visitors only see live/ in it, never puzzles/.
+  CodeKey:
+    Type: String
+    Description: Zip with infra/aws/puzzles/, as a key in that bucket.
+
+Resources:
+  Logs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}"
+      RetentionInDays: 30
+
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: puzzles
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:ListMultipartUploadParts]
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${BucketName}/puzzles/*"
+              - Effect: Allow
+                Action: s3:ListBucketMultipartUploads
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${BucketName}"
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt Logs.Arn
+
+  # Only started by hand (scripts/update-puzzles.sh); nothing on the internet can reach it.
+  Function:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Ref AWS::StackName
+      Description: Fetches the Lichess puzzles and picks the ones for the drills
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Role: !GetAtt Role.Arn
+      # Reading millions of puzzles is all processor work, and processor comes with memory.
+      MemorySize: 2048
+      Timeout: 900
+      LoggingConfig: {LogGroup: !Ref Logs}
+      Environment:
+        Variables: {BUCKET: !Ref BucketName}
+      Code: {S3Bucket: !Ref BucketName, S3Key: !Ref CodeKey}
+
+Outputs:
+  FunctionName:
+    Value: !Ref Function
