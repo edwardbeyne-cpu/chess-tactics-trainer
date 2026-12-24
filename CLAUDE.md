@@ -18,7 +18,7 @@ Next.js 16 (App Router), React 19, TypeScript, chess.js, chessground, Stockfish 
 
 ## Commands
 - `npm run dev`, `npm run build`, `npm run lint`
-- `npm test` — training rules, profile, backup, sync, AWS files
+- `npm test` — training rules, drills, My Games, profile, backup, sync, AWS files
 - `npm run check:site` — every page of the export in real Chrome, under the live security headers
 - `npm run sync:dev` — local sync API (see README.md)
 - `npx tsc --noEmit`
@@ -38,6 +38,11 @@ lib/game-analysis.ts   checks every move of the last 50 games with Stockfish
 lib/woodpecker.ts      sets, blocks, reviews, difficulty: all training rules live here
 lib/stockfish-client.ts StockfishClient (batch) and LiveEngine (study panel)
 lib/drills.ts          drill types, recommendation, rounds; lib/drill-log.ts keeps every drill attempt
+lib/moments.ts         My Games: which moves swung a game, what kind of mistake, which moves are right (no engine, no storage)
+lib/moment-scan.ts     finds the moments of one game in two engine passes; lib/moment-check.ts judges an unlisted move live
+lib/moment-sync.ts     fetches new games and checks them one by one; lib/scan-turn.ts lets one engine scan run at a time
+lib/moment-store.ts    ctt_moments (results, can be rebuilt) and ctt_moment_log (attempts, can't)
+lib/moment-practice.ts schedule, counts and sessions, worked out from the attempts
 lib/backup.ts          full backup and restore
 lib/rating-history.ts  Chess.com rating over time, rebuilt from public game archives
 lib/sync/              device sync: engine.ts runs it, merge.ts has the rules, local.ts reads and writes this browser
@@ -47,6 +52,7 @@ infra/aws/             the AWS stack and its runbook; scripts/deploy-aws.sh depl
 
 /app/training          WoodpeckerTrainer → TacticBoard, StockfishAnalysis (study panel)
 /app/drills            Drills: one tactic at a time, recommended from games and sets
+/app/my-games          MyGames → MomentPractice: the player's own mistakes, redone until mastered
 /app/training-plan     Progress → ImprovementCharts (mastered, puzzle rating, Chess.com rating on one timeline)
 /app/settings          Settings, including links to the extra tools
 ```
@@ -63,6 +69,13 @@ Extra tools (Threat Detection, Custom Puzzles, Tools, Dashboard) are off the men
 - Separate from the sets: drill attempts never change a set, a review or the puzzle level. Drills skip puzzles that are in a set, and new sets skip puzzles that were drilled.
 - Only the attempts are stored (`ctt_drills`). Ratings, accuracy and what to repeat are worked out from them.
 - Recommended first: the tactic missed most in the player's games, and the one that goes wrong in the sets more than average.
+
+## My Games
+- A moment is a move of the player that cost 15 points of win chance or more (25 in the first six moves), unless it changed nothing. Kinds: blundered material, missed their tactic, missed your tactic, positional slip.
+- Solved without help it returns after 1, 3, 7 and 21 days and is then mastered. A miss, a hint or the study panel starts that over. No time limit. Attempts never change the sets or the puzzle level.
+- Every move within 5 points of the best is right. A move that is not on the stored list is checked by the engine before it is called wrong.
+- A moment is known by its game and ply. Bump `MOMENTS_VERSION` when the method changes: the newest 50 games are checked again and the attempts stay.
+- `tests/fixtures/moments.json` has real positions with the engine's answers. Tune the kinds against it.
 
 ## Gotchas
 1. **Never import `@/data/lichess-puzzles` at the top level** of anything Training uses. It is ~3 MB. Use `await import()` inside a function.

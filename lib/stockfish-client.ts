@@ -141,14 +141,15 @@ export class StockfishClient {
    * Analyze a position. `movetimeMs` bounds wall-clock per position (the
    * search stops at depth OR movetime, whichever comes first) — essential
    * when verifying a batch of a hundred positions in the background.
+   * `lines` is how many of the best moves to work out.
    */
-  async analyzeFen(fen: string, depth = 18, movetimeMs?: number): Promise<Map<number, AnalysisSnapshot>> {
+  async analyzeFen(fen: string, depth = 18, movetimeMs?: number, lines = 2): Promise<Map<number, AnalysisSnapshot>> {
     await this.init();
     if (!this.worker) throw new Error('Stockfish worker unavailable');
     this.currentSnapshots.clear();
     this.worker.postMessage('ucinewgame');
     this.worker.postMessage(`position fen ${fen}`);
-    this.worker.postMessage('setoption name MultiPV value 2');
+    this.worker.postMessage(`setoption name MultiPV value ${lines}`);
 
     return new Promise<Map<number, AnalysisSnapshot>>((resolve, reject) => {
       const hardStop = movetimeMs ? movetimeMs + 5000 : 20000;

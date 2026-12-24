@@ -3,9 +3,10 @@
 // up, which were taken, and puzzles built from the ones that were missed.
 
 import { Chess, type Square } from "chess.js";
+import { ANALYSIS_HEARTBEAT_KEY, momentScanStepsAside } from "@/lib/scan-turn";
 
 type Platform = "chesscom" | "lichess";
-type GameResult = {
+export type GameResult = {
   pgn: string;
   playerColor: string;
   url?: string;
@@ -971,9 +972,6 @@ export type AnalysisProgress =
   | { phase: "fetching" }
   | { phase: "checking"; done: number; total: number };
 
-/** Written while a run is alive, so other tabs can tell running from crashed. */
-export const ANALYSIS_HEARTBEAT_KEY = "ctt_analysis_heartbeat";
-
 export async function runGameAnalysis(
   username: string,
   platform: Platform = "chesscom",
@@ -1003,6 +1001,7 @@ export async function runGameAnalysis(
       return false;
     }
 
+    await momentScanStepsAside();
     const scan = await scanGames(games, (done, total) => onProgress?.({ phase: "checking", done, total }));
     const missed = scan.missed;
     dbg(`[CTT] Checked ${scan.positionsChecked} positions: ${missed.length} missed chances`);

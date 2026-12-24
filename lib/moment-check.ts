@@ -1,0 +1,81 @@
+/**
+ * Judges a move that is not on a moment's list of good moves, before the
+ * player is told it is wrong. The list only has the engine's first few.
+ */
+
+import { overChance } from "@/lib/moment-scan";
+import { after, NEARLY, winChance } from "@/lib/moments";
+import { StockfishClient } from "@/lib/stockfish-client";
+
+const DEPTH = 18;
+const MOVETIME_MS = 1500;
+/** Longer than this and the player is better off with the list. */
+const GIVE_UP_MS = 6000;
+/** Two searches of the same position can differ this much. Within it, the best move is searched the same way to compare. */
+const DOUBT = 12;
+
+function within<T>(ms: number, work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("The chess engine is too slow.")), ms); });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
+export class MoveCheck {
+  private client: StockfishClient | null = null;
+  private starting: Promise<void> | null = null;
+  private ready = false;
+  /** The player has waited in vain for the engine to start. Once is enough. */
+  private waited = false;
+
+  /** Start the engine early, so the first answer comes quickly. */
+  warm(): void {
+    if (this.starting) return;
+    const client = new StockfishClient();
+    this.client = client;
+    this.starting = client.init().then(() => { if (this.client === client) this.ready = true; });
+    this.starting.catch(() => { if (this.client === client) this.dispose(); });
+  }
+
+  /**
+   * Whether `move` is nearly as good as `best`, which gives the side to move a
+   * win chance of `chance`. False when the engine can't say: the list then decides.
+   */
+  async isGood(fen: string, move: string, best: string, chance: number): Promise<boolean> {
+    this.warm();
+    if (!this.ready) {
+      if (this.waited) return false;
+      try {
+        await within(GIVE_UP_MS, this.starting!);
+      } catch {
+        this.waited = true; // it may still get there for a later move
+        return false;
+      }
+    }
+    try {
+      const own = await this.chanceAfter(fen, move);
+      if (own >= chance - NEARLY) return true;
+      return own >= chance - NEARLY - DOUBT && own >= (await this.chanceAfter(fen, best)) - NEARLY;
+    } catch {
+      this.dispose(); // it hangs: the next move gets a new one
+      return false;
+    }
+  }
+
+  dispose(): void {
+    this.client?.dispose();
+    this.client = null;
+    this.starting = null;
+    this.ready = false;
+  }
+
+  /** The mover's win chance once the move is played. */
+  private async chanceAfter(fen: string, move: string): Promise<number> {
+    const next = after(fen, move);
+    if (!next || !this.client) throw new Error("Nothing to judge.");
+    const over = overChance(next);
+    if (over !== null) return 100 - over;
+    const line = (await within(GIVE_UP_MS, this.client.analyzeFen(next, DEPTH, MOVETIME_MS, 1))).get(1);
+    if (!line) throw new Error("The chess engine gave no answer.");
+    return 100 - winChance(line);
+  }
+}

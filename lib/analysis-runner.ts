@@ -7,8 +7,8 @@
  * "running" and block every later analysis).
  */
 
+import { checkIsRunning } from "@/lib/scan-turn";
 import {
-  ANALYSIS_HEARTBEAT_KEY,
   ANALYSIS_VERSION,
   runGameAnalysis,
   type AnalysisProgress,
@@ -23,7 +23,6 @@ export type AnalysisState =
   | { phase: "empty" } // the player has no games to check
   | { phase: "failed" };
 
-const HEARTBEAT_STALE_MS = 15_000;
 const REFRESH_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 const RETRY_AFTER_MS = 60 * 60 * 1000;
 const ATTEMPT_KEY = "ctt_last_auto_analysis";
@@ -62,13 +61,8 @@ export function loadAnalysis(username: string): StoredGameAnalysis | null {
   }
 }
 
-function runningInAnotherTab(): boolean {
-  const beat = Number(localStorage.getItem(ANALYSIS_HEARTBEAT_KEY) ?? 0);
-  return Date.now() - beat < HEARTBEAT_STALE_MS;
-}
-
 async function waitForOtherTab(): Promise<void> {
-  while (runningInAnotherTab()) await new Promise((r) => setTimeout(r, 1000));
+  while (checkIsRunning()) await new Promise((r) => setTimeout(r, 1000));
 }
 
 /** Analyse now. Joins a run already in progress rather than starting a second. */
@@ -78,7 +72,7 @@ export function startAnalysis(username: string): Promise<boolean> {
   const previous = inflight?.promise;
   const promise = (async () => {
     await previous; // a different player's run: let it finish first
-    if (runningInAnotherTab()) {
+    if (checkIsRunning()) {
       setState({ phase: "elsewhere" });
       await waitForOtherTab();
       if (loadAnalysis(username)) {

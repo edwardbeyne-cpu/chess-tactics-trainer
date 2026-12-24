@@ -32,6 +32,45 @@ function matesAt(fen: string, from: string, to: string): string | null {
   }
 }
 
+/** The move from→to, with a pawn becoming a queen, and the position after it. */
+function playMove(fen: string, from: string, to: string): { uci: string; fen: string } | null {
+  try {
+    const c = new Chess(fen);
+    return { uci: c.move({ from, to, promotion: "q" }).lan, fen: c.fen() };
+  } catch {
+    return null;
+  }
+}
+
+/** Board size that fits the window. Other screens that swap a board in use it too, so nothing jumps. */
+export function useBoardSize(): { boardWidth: number; isDesktop: boolean } {
+  // Right from the first render: a board too wide for a phone widens the whole page, and that sticks.
+  const [size, setSize] = useState(fitBoard);
+  useEffect(() => {
+    const fit = () => setSize(fitBoard());
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, []);
+  return size;
+}
+
+function fitBoard(): { boardWidth: number; isDesktop: boolean } {
+  if (typeof window === "undefined") return { boardWidth: 460, isDesktop: false };
+  const vw = window.innerWidth;
+  const maxFromHeight = Math.floor((window.innerHeight - 200) * 0.92);
+  if (vw < 700) {
+    // Mobile: page padding ~16px each side = 32px total. Card padding now removed (0 horizontal).
+    return { boardWidth: Math.max(280, Math.min(vw - 36, maxFromHeight)), isDesktop: false };
+  }
+  // Desktop: let the board grow with the viewport instead of being pinned
+  // at 500px. Cap scales up on larger screens while respecting the sidebar
+  // (220 + 16 gap), page padding, and viewport height.
+  const containerW = Math.min(1280, vw - 64);
+  const upperCap = vw >= 1700 ? 760 : vw >= 1280 ? 680 : 560;
+  return { boardWidth: Math.max(300, Math.min(upperCap, containerW - 220 - 16, maxFromHeight)), isDesktop: true };
+}
+
 // ── CCT Info Modal ──────────────────────────────────────────────────────────
 interface CCTInfoModalProps {
   open: boolean;
@@ -333,17 +372,36 @@ export interface TacticBoardProps {
   quiet?: boolean;
   /** What happens to a missed puzzle. */
   missedNote?: string;
+  /** Other first moves that are right as well. */
+  accept?: string[];
+  /** Asked before a first move is called wrong. The board waits for the answer. */
+  checkMove?: (uci: string) => Promise<boolean>;
+  /** Shown above the board on phones, instead of "find the tactic". Empty: nothing, the screen asks the question itself. */
+  prompt?: string;
+  /** The move that led to this position, UCI. Highlighted at the start. */
+  arrivedBy?: string;
+  /** What the way out of a miss is called, instead of "Next Puzzle". */
+  nextLabel?: string;
+  /** No countdown here, whatever the puzzle settings say. */
+  untimed?: boolean;
 }
 
-export function TacticBoard({ puzzleData, ratingLabel, onResult, onAdvance, onRetry, onCctUnlocked, showAnalysis = false, onAnalyzeClick, quiet = false, missedNote = "It comes back until you've mastered it." }: TacticBoardProps) {
+export function TacticBoard({
+  puzzleData, ratingLabel, onResult, onAdvance, onRetry, onCctUnlocked, showAnalysis = false, onAnalyzeClick, quiet = false,
+  missedNote = "It comes back until you've mastered it.", accept, checkMove, prompt, arrivedBy, nextLabel = "Next Puzzle", untimed = false,
+}: TacticBoardProps) {
   const [fen, setFen] = useState(puzzleData.fen);
   const [moveIndex, setMoveIndex] = useState(0);
-  const [status, setStatus] = useState<"solve" | "solved" | "failed">("solve");
+  const [status, setStatus] = useState<"solve" | "checking" | "solved" | "failed">("solve");
   const sideToMove = puzzleData.fen.includes(" b ") ? "Black" : "White";
-  const [message, setMessage] = useState(`${sideToMove} to move - find the tactic`);
-  const [lastMove, setLastMove] = useState<[string, string] | undefined>(undefined);
+  const task = prompt ?? `${sideToMove} to move - find the tactic`;
+  const [message, setMessage] = useState(task);
+  const [firstMove] = useState<[string, string] | undefined>(() => (arrivedBy ? [arrivedBy.slice(0, 2), arrivedBy.slice(2, 4)] : undefined));
+  const [lastMove, setLastMove] = useState(firstMove);
   const resultCalledRef = useRef(false);
   const hasScoredRef = useRef(false);
+  const askedRef = useRef(0); // which checkMove answer is still wanted
+  useEffect(() => () => { askedRef.current++; }, []);
   const retryModeRef = useRef(false);
 
   // Sidebar settings popup state
@@ -356,7 +414,7 @@ export function TacticBoard({ puzzleData, ratingLabel, onResult, onAdvance, onRe
   const [puzzleSettings, setPuzzleSettings] = useState<PuzzleSettings>(() => loadPuzzleSettings());
 
   // Timer state - mirrors Drill Tactics implementation
-  const timerLimit = puzzleSettings.timeLimit > 0 ? puzzleSettings.timeLimit : 0;
+  const timerLimit = !untimed && puzzleSettings.timeLimit > 0 ? puzzleSettings.timeLimit : 0;
   const [timeLeft, setTimeLeft] = useState(timerLimit);
   const [timerActive, setTimerActive] = useState(timerLimit > 0);
   const timerColor = timerLimit > 0
@@ -427,18 +485,16 @@ export function TacticBoard({ puzzleData, ratingLabel, onResult, onAdvance, onRe
 
   // Reset timer when puzzle changes
   useEffect(() => {
-    const t = puzzleSettings.timeLimit > 0 ? puzzleSettings.timeLimit : 0;
-    setTimeLeft(t);
-    setTimerActive(t > 0);
+    setTimeLeft(timerLimit);
+    setTimerActive(timerLimit > 0);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [puzzleData.fen]);
 
   // Re-sync when settings change
   useEffect(() => {
     if (status === "solve") {
-      const t = puzzleSettings.timeLimit > 0 ? puzzleSettings.timeLimit : 0;
-      setTimeLeft(t);
-      setTimerActive(t > 0 && !sidebarSettingsOpen);
+      setTimeLeft(timerLimit);
+      setTimerActive(timerLimit > 0 && !sidebarSettingsOpen);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [puzzleSettings.timeLimit]);
@@ -489,31 +545,7 @@ export function TacticBoard({ puzzleData, ratingLabel, onResult, onAdvance, onRe
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status, timeLeft, showAnalysis]);
 
-  const [isDesktop, setIsDesktop] = useState(false);
-  const [boardWidth, setBoardWidth] = useState(460);
-  useEffect(() => {
-    function getWidth() {
-      if (typeof window === "undefined") return 440;
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      const maxFromHeight = Math.floor((vh - 200) * 0.92);
-      if (vw < 700) {
-        // Mobile: page padding ~16px each side = 32px total. Card padding now removed (0 horizontal).
-        return Math.max(280, Math.min(vw - 36, maxFromHeight));
-      }
-      // Desktop: let the board grow with the viewport instead of being pinned
-      // at 500px. Cap scales up on larger screens while respecting the sidebar
-      // (220 + 16 gap), page padding, and viewport height.
-      const containerW = Math.min(1280, vw - 64);
-      const upperCap = vw >= 1700 ? 760 : vw >= 1280 ? 680 : 560;
-      return Math.max(300, Math.min(upperCap, containerW - 220 - 16, maxFromHeight));
-    }
-    setBoardWidth(getWidth());
-    setIsDesktop(window.innerWidth >= 700);
-    const handler = () => { setBoardWidth(getWidth()); setIsDesktop(window.innerWidth >= 700); };
-    window.addEventListener("resize", handler);
-    return () => window.removeEventListener("resize", handler);
-  }, []);
+  const { boardWidth, isDesktop } = useBoardSize();
 
   const orientation = puzzleData.fen.includes(" b ") ? "black" : "white";
 
@@ -562,25 +594,20 @@ export function TacticBoard({ puzzleData, ratingLabel, onResult, onAdvance, onRe
     const expTo = expectedUci.slice(2, 4);
     const isCorrect = from === expFrom && to === expTo;
 
-    // The puzzle stores one winning line, but any checkmate wins the game.
-    if (!isCorrect) {
-      const mate = matesAt(fen, from, to);
-      if (mate) {
-        setTimerActive(false);
-        setLastMove([from, to]);
-        setFen(mate);
-        setStatus("solved");
-        const usedHint = hintUsedRef.current;
-        setMessage(usedHint ? "Correct (hint used — won't count toward mastery)" : "Correct!");
-        if (!resultCalledRef.current) {
-          resultCalledRef.current = true;
-          onResult(!usedHint, { usedHint });
-        }
-        return true;
+    const solvedAt = (at: string) => {
+      setTimerActive(false);
+      setLastMove([from, to]);
+      setFen(at);
+      setStatus("solved");
+      const usedHint = hintUsedRef.current;
+      setMessage(usedHint ? "Correct (hint used — won't count toward mastery)" : "Correct!");
+      if (!resultCalledRef.current) {
+        resultCalledRef.current = true;
+        onResult(!usedHint, { usedHint });
       }
-    }
+    };
 
-    if (!isCorrect) {
+    const failed = () => {
       setTimerActive(false);
       setStatus("failed");
       setMessage("✗ Wrong");
@@ -614,6 +641,30 @@ export function TacticBoard({ puzzleData, ratingLabel, onResult, onAdvance, onRe
           }
         } catch { /* ignore */ }
       }
+    };
+
+    if (!isCorrect) {
+      // The puzzle stores one winning line, but any checkmate wins the game.
+      const mate = matesAt(fen, from, to);
+      if (mate) { solvedAt(mate); return true; }
+      const move = playMove(fen, from, to);
+      if (move && moveIndex === 0 && accept?.some((uci) => uci.slice(0, 4) === from + to)) { solvedAt(move.fen); return true; }
+      if (move && moveIndex === 0 && checkMove) {
+        const asked = ++askedRef.current;
+        setTimerActive(false);
+        setStatus("checking");
+        setLastMove([from, to]);
+        setFen(move.fen);
+        void checkMove(move.uci).catch(() => false).then((right) => {
+          if (askedRef.current !== asked) return; // the board moved on
+          if (right) { solvedAt(move.fen); return; }
+          setLastMove(firstMove);
+          setFen(fen);
+          failed();
+        });
+        return true;
+      }
+      failed();
       return false;
     }
 
@@ -867,7 +918,7 @@ export function TacticBoard({ puzzleData, ratingLabel, onResult, onAdvance, onRe
       {/* RIGHT COLUMN (or single column mobile): board + overlays */}
       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "0.5rem" }}>
       {/* Mobile only: message bar above board */}
-      {!isDesktop && status === "solve" && (
+      {!isDesktop && task !== "" && (status === "solve" || status === "checking") && (
         <div style={{
           fontSize: "0.9rem", fontWeight: 500, color: msgColor,
           padding: "0.5rem 1rem", backgroundColor: "#0d1621", borderRadius: "8px",
@@ -987,17 +1038,16 @@ export function TacticBoard({ puzzleData, ratingLabel, onResult, onAdvance, onRe
                   setFen(puzzleData.fen);
                   setMoveIndex(0);
                   setStatus("solve");
-                  setMessage(`${sideToMove} to move - find the tactic`);
-                  setLastMove(undefined);
+                  setMessage(task);
+                  setLastMove(firstMove);
                   // Require CCT scan again on retry - missed puzzle = scan again
                   setCctChecked({ checks: false, captures: false, threats: false });
                   setCctUnlocked(false);
                   cctAnyClickedRef.current = false;
                   amberShownRef.current = false;
                   // Restart timer on retry
-                  const t = puzzleSettings.timeLimit > 0 ? puzzleSettings.timeLimit : 0;
-                  setTimeLeft(t);
-                  setTimerActive(t > 0);
+                  setTimeLeft(timerLimit);
+                  setTimerActive(timerLimit > 0);
                   onRetry(); // set retryPendingRef to block any queued advance
                 }}
                 style={{ backgroundColor: "#0a1f12", border: "1px solid #4ade80", borderRadius: "8px", padding: "0.55rem 1rem", color: "#4ade80", fontSize: "0.85rem", fontWeight: "600", cursor: "pointer" }}
@@ -1022,7 +1072,7 @@ export function TacticBoard({ puzzleData, ratingLabel, onResult, onAdvance, onRe
                 textAlign: "left",
               }}
             >
-              → Next Puzzle
+              → {nextLabel}
             </button>
           </div>
         </div>
