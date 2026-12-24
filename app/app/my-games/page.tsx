@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import MyGames from "@/components/MyGames";
 
 export const metadata = {
@@ -5,5 +6,9 @@ export const metadata = {
 };
 
 export default function MyGamesPage() {
-  return <MyGames />;
+  return (
+    <Suspense>
+      <MyGames />
+    </Suspense>
+  );
 }

@@ -44,7 +44,7 @@ export function estimateRating(best: number | null, gap: number, depth: number, 
   return Math.max(900, Math.min(2800, rating));
 }
 
-function parseInfoLine(line: string): AnalysisSnapshot | null {
+function parseInfoLine(line: string): (AnalysisSnapshot & { unfinished: boolean }) | null {
   if (!line.startsWith('info ')) return null;
   const depthMatch = line.match(/\bdepth\s+(\d+)/);
   const multipvMatch = line.match(/\bmultipv\s+(\d+)/);
@@ -59,7 +59,41 @@ function parseInfoLine(line: string): AnalysisSnapshot | null {
     score: cpMatch ? Number(cpMatch[1]) : null,
     mate: mateMatch ? Number(mateMatch[1]) : null,
     pv: pvMatch[1].trim().split(/\s+/).filter(Boolean),
+    unfinished: /\b(?:lower|upper)bound\b/.test(line),
   };
+}
+
+/**
+ * What the engine says about one position, a line for each rank.
+ *
+ * When its time runs out in the middle of a depth, the last line of a rank can
+ * be one it was still working on: marked as a bound, and cut after a move or
+ * two. Its rank and score are the newest there are, so they count. The moves
+ * come from the last finished line that starts the same way. Dropping the cut
+ * line instead would lose its move whenever it had just changed rank.
+ */
+class EngineLines {
+  private ranks = new Map<number, AnalysisSnapshot>();
+  private finished = new Map<string, string[]>();
+
+  read(text: string): void {
+    const info = parseInfoLine(text);
+    if (!info || info.depth < 8 || !info.pv.length) return;
+    const { unfinished, ...line } = info;
+    if (!unfinished) this.finished.set(line.pv[0], line.pv);
+    const known = this.finished.get(line.pv[0]);
+    if (known && known.length > line.pv.length) line.pv = known;
+    const existing = this.ranks.get(line.multipv);
+    if (!existing || line.depth >= existing.depth) this.ranks.set(line.multipv, line);
+  }
+
+  /** The lines so far. Starts over for the next position. */
+  take(): Map<number, AnalysisSnapshot> {
+    const lines = this.ranks;
+    this.ranks = new Map();
+    this.finished = new Map();
+    return lines;
+  }
 }
 
 export class StockfishClient {
@@ -67,7 +101,7 @@ export class StockfishClient {
   private ready = false;
   private pendingResolve: ((value: Map<number, AnalysisSnapshot>) => void) | null = null;
   private pendingReject: ((reason?: unknown) => void) | null = null;
-  private currentSnapshots = new Map<number, AnalysisSnapshot>();
+  private lines = new EngineLines();
   private lastReadyTimer: number | null = null;
 
   async init() {
@@ -93,20 +127,12 @@ export class StockfishClient {
         this.ready = true;
         return;
       }
-      const info = parseInfoLine(line);
-      if (info && info.depth >= 8 && info.pv.length) {
-        const existing = this.currentSnapshots.get(info.multipv);
-        if (!existing || info.depth >= existing.depth) {
-          this.currentSnapshots.set(info.multipv, info);
-        }
-      }
+      this.lines.read(line);
       if (line.startsWith('bestmove')) {
         const resolve = this.pendingResolve;
         this.pendingResolve = null;
         this.pendingReject = null;
-        const snapshots = new Map(this.currentSnapshots);
-        this.currentSnapshots.clear();
-        resolve?.(snapshots);
+        resolve?.(this.lines.take());
       }
     };
     this.worker.onerror = (event) => {
@@ -146,7 +172,7 @@ export class StockfishClient {
   async analyzeFen(fen: string, depth = 18, movetimeMs?: number, lines = 2): Promise<Map<number, AnalysisSnapshot>> {
     await this.init();
     if (!this.worker) throw new Error('Stockfish worker unavailable');
-    this.currentSnapshots.clear();
+    this.lines.take();
     this.worker.postMessage('ucinewgame');
     this.worker.postMessage(`position fen ${fen}`);
     this.worker.postMessage(`setoption name MultiPV value ${lines}`);
@@ -181,7 +207,7 @@ export class StockfishClient {
     this.ready = false;
     this.pendingResolve = null;
     this.pendingReject = null;
-    this.currentSnapshots.clear();
+    this.lines.take();
   }
 }
 

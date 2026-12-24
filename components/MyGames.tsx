@@ -2,7 +2,8 @@
 
 /** The moves that swung the player's own Chess.com games, to redo until they are mastered. */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { CARD, className, CLASS_NAME, gameDate, H1, inDays, KIND_NAME, MomentPractice, moveName, PRIMARY, QUIET, tacticName, TEXT } from "@/components/MomentPractice";
 import { countKinds, daysUntil, itemsOf, pickSession, SESSION_SIZE, standings, stateOf, type Item, type KindCount, type Standing } from "@/lib/moment-practice";
 import { gameUrl, loadAttempts, loadGames, type Attempt, type CheckedGame } from "@/lib/moment-store";
@@ -42,7 +43,12 @@ interface Practice {
   from: Filter | null;
 }
 
+/** In the address while a session is open, so that Back leads to the overview. */
+const IN_SESSION = "practice";
+
 export default function MyGames() {
+  const inSession = useSearchParams().has(IN_SESSION);
+  const opened = useRef(false); // a session was started here
   const [username, setUsername] = useState("");
   const [data, setData] = useState<Data | null>(null);
   const [sync, setSync] = useState<SyncState>({ phase: "idle" });
@@ -74,29 +80,44 @@ export default function MyGames() {
     };
   }, []);
 
+  const open = useCallback((p: Practice) => {
+    setPractice(p);
+    if (!opened.current) window.history.pushState(null, "", `?${IN_SESSION}=1`);
+    opened.current = true;
+    window.scrollTo({ top: 0 });
+  }, []);
+  const close = useCallback(() => {
+    opened.current = false;
+    setPractice(null);
+    setData(takeData(getUsername() ?? ""));
+    window.scrollTo({ top: 0 });
+  }, []);
+  /** Closes first, or a double click would go back twice. */
+  const leave = useCallback(() => { close(); window.history.back(); }, [close]);
+
+  useEffect(() => {
+    // The browser's Back button, or "My Games" in the menu.
+    if (!inSession && opened.current) close();
+    // Reloaded, or an old address: there is no session behind it any more.
+    if (inSession && !opened.current) window.history.replaceState(null, "", window.location.pathname);
+  }, [inSession, close]);
+
   /** Starts a session of what is due and new. */
   const start = useCallback((from: Filter, title: string) => {
     const latest = takeData(username);
     const ids = pickSession(latest.items.filter(fits(from)), latest.log);
     const byId = new Map(latest.items.map((i) => [i.id, i]));
     setData(latest);
-    setPractice(ids.length > 0 ? { key: Date.now(), title, from, items: ids.map((id) => byId.get(id)!) } : null);
-    window.scrollTo({ top: 0 });
-  }, [username]);
+    if (ids.length > 0) open({ key: Date.now(), title, from, items: ids.map((id) => byId.get(id)!) });
+    else if (opened.current) leave();
+  }, [username, open, leave]);
 
   const review = useCallback((items: Item[], title: string) => {
-    setPractice({ key: Date.now(), title, from: null, items });
-    window.scrollTo({ top: 0 });
-  }, []);
-
-  const leave = useCallback(() => {
-    setData(takeData(username));
-    setPractice(null);
-    window.scrollTo({ top: 0 });
-  }, [username]);
+    open({ key: Date.now(), title, from: null, items });
+  }, [open]);
 
   if (!data) return <div style={{ minHeight: "60vh", display: "grid", placeItems: "center", color: "#94a3b8" }}>Loading…</div>;
-  if (practice) {
+  if (practice && inSession) {
     const { from, title } = practice;
     return <MomentPractice key={practice.key} items={practice.items} title={title} onAgain={from && (() => start(from, title))} onExit={leave} />;
   }
@@ -125,18 +146,20 @@ function Today({ data, onStart }: { data: Data; onStart: () => void }) {
   const [due, fresh, mastered] = [count("due"), count("new"), count("mastered")];
   const next = Math.min(...data.items.map((i) => data.standing.get(i.id)?.dueAt ?? Infinity).filter((t) => t > data.now));
   const size = Math.min(SESSION_SIZE, due + fresh);
+  const back = due === 1 ? "A moment you have seen before, back to check it stuck." : "Moments you have seen before, back to check they stuck.";
+  const more = fresh === 0 ? "" : fresh === 1 ? " One more is new." : ` Another ${fresh} are new.`;
   return (
     <div style={{ ...CARD, borderColor: due > 0 ? "#fbbf24" : "#2e3a5c", padding: "1.3rem" }}>
       <h2 style={{ ...H1, fontSize: "1.3rem" }}>
         {due > 0 ? `${due} due today` : fresh > 0 ? `${plural(fresh, "new moment")} to work on` : "Done for today"}
       </h2>
       <p style={{ ...TEXT, marginBottom: size > 0 ? "1rem" : 0 }}>
-        {due > 0 ? `Moments you have seen before, back to check they stuck.${fresh > 0 ? ` Another ${fresh} are new.` : ""}`
+        {due > 0 ? back + more
           : fresh > 0 ? "The biggest swings come first."
           : Number.isFinite(next) ? `The next one comes back ${inDays(daysUntil(next, data.now))}.` : "You have mastered every one of them."}
         {mastered > 0 && size > 0 ? ` ${mastered} mastered so far.` : ""}
       </p>
-      {size > 0 && <button style={PRIMARY} onClick={onStart}>Practise {plural(size, "moment")}</button>}
+      {size > 0 && <button style={PRIMARY} onClick={onStart}>Practice {plural(size, "moment")}</button>}
     </div>
   );
 }
@@ -162,7 +185,7 @@ function SyncStatus({ sync, data, onAgain }: { sync: SyncState; data: Data; onAg
         </div>
         <p style={{ ...TEXT, fontSize: "0.88rem", marginTop: "0.55rem" }}>
           {first ? "The engine goes through every move, newest game first. The first moments show up here soon."
-            : "You can practise while this runs. Every finished game is kept if you leave."}
+            : "You can practice while this runs. Every finished game is kept if you leave."}
         </p>
       </div>
     );
@@ -250,7 +273,7 @@ function Overview({ data, filter, onFilter, onStart, onReview }: {
               {ready > 0 && (
                 <button style={{ ...PRIMARY, padding: "0.55rem 1rem", fontSize: "0.9rem" }}
                   onClick={() => onStart(filter, filter.kind ? KIND_NAME[filter.kind] : className(filter.timeClass!))}>
-                  Practise {Math.min(ready, SESSION_SIZE)} of these
+                  Practice {Math.min(ready, SESSION_SIZE)} of these
                 </button>
               )}
               <button style={QUIET} onClick={() => { onFilter(NO_FILTER); setShown(GAMES_SHOWN); }}>Show all</button>

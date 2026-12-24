@@ -111,7 +111,7 @@ const LABEL: React.CSSProperties = {
   textTransform: "uppercase", marginBottom: "0.2rem",
 };
 
-export default function StockfishAnalysis({ fen, orientation, onClose, solution, tried }: {
+export default function StockfishAnalysis({ fen, orientation, onClose, solution, tried, answered }: {
   fen: string;
   orientation: "white" | "black";
   onClose: () => void;
@@ -119,6 +119,8 @@ export default function StockfishAnalysis({ fen, orientation, onClose, solution,
   solution?: string[];
   /** What the player did, UCI, ending in the wrong move. */
   tried?: string[];
+  /** The best play after `tried`, if it is known. The engine's moves, not the game's. */
+  answered?: string[];
 }) {
   const [path, setPath] = useState<Step[]>([]);
   const [ply, setPly] = useState(0);
@@ -131,6 +133,7 @@ export default function StockfishAnalysis({ fen, orientation, onClose, solution,
   const over = useMemo(() => gameOver(currentFen), [currentFen]);
   const answer = useMemo(() => replay(fen, solution ?? []), [fen, solution]);
   const attempt = useMemo(() => replay(fen, tried ?? []), [fen, tried]);
+  const punished = useMemo(() => replay(fen, [...(tried ?? []), ...(answered ?? [])]), [fen, tried, answered]);
 
   useEffect(() => {
     const engine = new LiveEngine({
@@ -280,10 +283,23 @@ export default function StockfishAnalysis({ fen, orientation, onClose, solution,
             {attempt.length > 0 && (
               <div style={{ backgroundColor: "#1f1013", border: "1px solid #5c2e3a", borderRadius: "10px", padding: "0.7rem 0.9rem" }}>
                 <div style={LABEL}>What you played</div>
-                <MoveRow startFen={fen} steps={attempt} active={following(attempt)} accent="#fca5a5" onPick={(n) => show(attempt, n)} />
-                <div style={{ color: "#94a3b8", fontSize: "0.8rem" }}>
-                  Tap your last move to see how the engine answers it.
-                </div>
+                <MoveRow startFen={fen} steps={attempt} active={Math.min(following(punished), attempt.length)} accent="#fca5a5" onPick={(n) => show(punished, n)} />
+                {punished.length > attempt.length ? (
+                  <>
+                    <div style={{ ...LABEL, margin: "0.45rem 0 0.2rem" }}>How it goes on</div>
+                    <MoveRow
+                      startFen={attempt[attempt.length - 1].fen}
+                      steps={punished.slice(attempt.length)}
+                      active={Math.max(0, following(punished) - attempt.length)}
+                      accent="#fca5a5"
+                      onPick={(n) => show(punished, attempt.length + n)}
+                    />
+                  </>
+                ) : (
+                  <div style={{ color: "#94a3b8", fontSize: "0.8rem" }}>
+                    Tap your last move to see how the engine answers it.
+                  </div>
+                )}
               </div>
             )}
 

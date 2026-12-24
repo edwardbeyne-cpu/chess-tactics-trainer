@@ -69,7 +69,7 @@ export const moveName = (fen: string, uci: string) => inWords(fen, [uci]).replac
 
 export function MomentPractice({ items, title, onAgain, onExit }: {
   items: Item[]; title: string;
-  /** Starts another session, if there is more to practise. */
+  /** Starts another session, if there is more to practice. */
   onAgain: (() => void) | null;
   onExit: () => void;
 }) {
@@ -139,7 +139,7 @@ function Finished({ session, onAgain, onExit }: { session: Session; onAgain: (()
           : `${clean} of ${total} right on the first try.${clean < total ? " The ones you missed keep coming back until you have them." : ""}`}
       </p>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
-        {onAgain && <button style={PRIMARY} onClick={onAgain}>Practise more</button>}
+        {onAgain && <button style={PRIMARY} onClick={onAgain}>Practice more</button>}
         <button style={onAgain ? { ...QUIET, padding: "0.8rem 1.2rem" } : PRIMARY} onClick={onExit}>Back to my games</button>
       </div>
     </div>
@@ -166,19 +166,25 @@ function Playing({ item, session, title, check, onResult, onNext, onSkip }: {
   const [stoppedAt, setStoppedAt] = useState<number | null>(null);
   const [message, setMessage] = useState<{ tone: "good" | "bad" | "quiet"; text: string } | null>(null);
   const [missed, setMissed] = useState(false);
+  const [solved, setSolved] = useState(false); // the question on the board now
+  const [shownAt, setShownAt] = useState(() => Date.now()); // when that question came up
   const [studying, setStudying] = useState(false);
   const [tried, setTried] = useState<string[] | undefined>();
   const scored = useRef(false); // the first result counts, the rest is practice
-  const checking = useRef(false);
+  const checking = useRef<object | null>(null); // stands for the move the engine is looking at
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
 
   const goTo = (next: Step) => {
     if (timer.current) clearTimeout(timer.current);
+    checking.current = null; // a verdict still on its way has no board to go to
     setStep(next);
+    setShownAt(Date.now());
     setTried(undefined);
-    if (next === "move") { setMessage(null); setStoppedAt(null); }
-    else setStoppedAt((t) => t ?? Date.now());
+    setSolved(false);
+    if (next === "move") { setMessage(null); setStoppedAt(null); return; }
+    setMessage((m) => (m?.tone === "quiet" ? null : m));
+    setStoppedAt((t) => t ?? Date.now());
   };
   const goSoon = (next: Step, ms: number) => {
     if (timer.current) clearTimeout(timer.current);
@@ -196,6 +202,7 @@ function Playing({ item, session, title, check, onResult, onNext, onSkip }: {
     const usedHint = !!opts?.usedHint;
     const clean = correct && !usedHint;
     if (opts?.played) setTried(opts.played);
+    setSolved(correct || usedHint);
     if (!correct && !usedHint) {
       setStoppedAt(Date.now());
       const back = score(false);
@@ -209,8 +216,9 @@ function Playing({ item, session, title, check, onResult, onNext, onSkip }: {
       setStoppedAt(Date.now());
       const first = !scored.current;
       const back = score(clean);
+      const again = session.again.some((a) => a.id === item.id) ? "this session" : "your next session";
       setMessage(clean
-        ? { tone: "good", text: first ? `Right. ${back}`.trim() : "That's it. You'll see it again in this session." }
+        ? { tone: "good", text: first ? `Right. ${back}`.trim() : `That's it. You'll see it again in ${again}.` }
         : { tone: "bad", text: `That's the move, with a hint. ${back}`.trim() });
       goSoon("answer", 900);
     }
@@ -218,12 +226,13 @@ function Playing({ item, session, title, check, onResult, onNext, onSkip }: {
 
   async function checkMove(uci: string): Promise<boolean> {
     if (step === "move" && uci === m.played) return false;
-    checking.current = true;
+    const own = {};
+    checking.current = own;
     setMessage({ tone: "quiet", text: "Checking your move…" });
     const good = step === "punish"
       ? await check.isGood(afterMove!, uci, m.punish![0], 100 - m.after)
       : await check.isGood(m.fen, uci, m.good[0], m.before);
-    checking.current = false;
+    if (checking.current === own) checking.current = null;
     return good;
   }
 
@@ -240,12 +249,16 @@ function Playing({ item, session, title, check, onResult, onNext, onSkip }: {
     : step === "move" ? (m.punish ? `Your move. What was better than ${playedName}?` : "Your move. You played something else here, and the game swung.")
     : KIND_NAME[m.kind];
   const board = step === "punish" ? { fen: afterMove!, solution: [m.punish![0]] } : { fen: m.fen, solution: [m.good[0]] };
-  const button = step === "answer" ? "Next" : !missed ? "Skip" : step === "punish" ? "Go on" : "Answer";
+  // The stored reply answers the move of the game, not another one tried here.
+  const asInGame = step !== "punish" && (!tried || tried[0] === m.played.slice(0, 4));
+  const over = missed || solved;
+  const button = step === "answer" ? "Next" : !over ? "Skip" : step === "punish" ? "Go on" : "Answer";
   function press() {
+    // A second click, meant for the button that was here before.
+    if (Date.now() - shownAt < 500) return;
     if (step === "answer") onNext();
-    else if (missed) goTo(step === "punish" ? "move" : "answer");
-    // Not a click meant for "Next" that lands just after the board changed.
-    else if (!checking.current && !scored.current && Date.now() - startedAt > 500) onSkip();
+    else if (over) goTo(step === "punish" ? "move" : "answer");
+    else if (!checking.current) onSkip();
   }
 
   return (
@@ -265,7 +278,7 @@ function Playing({ item, session, title, check, onResult, onNext, onSkip }: {
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "0.7rem", flexShrink: 0 }}>
             <Stopwatch key={startedAt} startedAt={startedAt} stoppedAt={stoppedAt} untimed />
-            <button onClick={press} style={button === "Next" || button === "Go on" ? { ...PRIMARY, padding: "0.55rem 1rem", fontSize: "0.9rem" } : QUIET}>{button}</button>
+            <button onClick={press} style={button === "Next" || button === "Go on" || solved ? { ...PRIMARY, padding: "0.55rem 1rem", fontSize: "0.9rem" } : QUIET}>{button}</button>
           </div>
         </div>
         <p style={{ color: "#e2e8f0", fontSize: "1.05rem", fontWeight: 700, lineHeight: 1.4, margin: 0, padding: "0.1rem 0.9rem 0.8rem", textAlign: "center" }}>{question}</p>
@@ -297,7 +310,8 @@ function Playing({ item, session, title, check, onResult, onNext, onSkip }: {
           fen={step === "punish" ? afterMove! : m.fen}
           orientation={board.fen.includes(" b ") ? "black" : "white"}
           solution={step === "punish" ? m.reply : m.best}
-          tried={tried ?? (step === "punish" ? undefined : [m.played, ...m.reply])}
+          tried={tried ?? (step === "punish" ? undefined : [m.played])}
+          answered={asInGame ? m.reply : undefined}
           onClose={() => setStudying(false)}
         />
       )}
