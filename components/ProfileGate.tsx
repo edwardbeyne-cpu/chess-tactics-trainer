@@ -4,9 +4,10 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { connectProfile, getUsername, refreshProfile } from "@/lib/profile";
+import SavedCopies from "@/components/SavedCopies";
+import { parseBackup, restoreBackup } from "@/lib/backup";
 import { isLinked, sync } from "@/lib/sync/client";
 import { SYNC_ENABLED } from "@/lib/sync/link";
-import { parseBackup, restoreBackup } from "@/lib/backup";
 
 /** How long a linked device waits for a newer game check before looking for one itself. */
 const PULL_FIRST_MS = 8_000;
@@ -137,6 +138,7 @@ function ConnectScreen({ onConnected }: { onConnected: () => void }) {
           e.target.value = "";
         }}
       />
+      <div style={{ marginTop: "1.5rem" }}><SavedCopies /></div>
     </div>
   );
 }

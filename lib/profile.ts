@@ -8,6 +8,7 @@
  */
 
 import { refreshAnalysisIfStale, startAnalysis } from "@/lib/analysis-runner";
+import { everythingSaved, isAppKey } from "@/lib/backup";
 
 const USERNAME_KEY = "ctt_custom_username";
 const RATINGS_KEY = "ctt_platform_ratings_v2";
@@ -183,11 +184,9 @@ export async function connectProfile(input: string): Promise<ConnectResult> {
   return { ok: true, username };
 }
 
-/** Forget this player and everything trained in this browser. */
+/** Forget this player, everything trained in this browser, and the link to other devices. */
 export function disconnectProfile(): void {
-  const ours = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
-    .filter((k): k is string => k !== null && (k.startsWith("ctt_") || k === "subscription_status"));
-  for (const key of ours) localStorage.removeItem(key);
+  for (const key of Object.keys(everythingSaved()).filter(isAppKey)) localStorage.removeItem(key);
 }
 
 /** Background refresh on later visits. Never throws. */

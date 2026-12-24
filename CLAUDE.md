@@ -14,11 +14,13 @@ A chess tactics trainer in the spirit of the Woodpecker Method. The owner's visi
 Judge new work against that list. It is a personal app today and may become a paid product, so don't hardcode a player.
 
 ## Stack
-Next.js 16 (App Router), React 19, TypeScript, chess.js, chessground, Stockfish WASM in a web worker, Vitest. Inline styles, dark theme. No backend, no accounts: everything is in localStorage.
+Next.js 16 (App Router), React 19, TypeScript, chess.js, chessground, Stockfish WASM in a web worker, Vitest. Inline styles, dark theme. No accounts. Everything is in localStorage; optional device sync copies it through a small API (`server/sync`).
 
 ## Commands
 - `npm run dev`, `npm run build`, `npm run lint`
-- `npm test` — training rules, profile, backup
+- `npm test` — training rules, profile, backup, sync, AWS files
+- `npm run check:site` — every page of the export in real Chrome, under the live security headers
+- `npm run sync:dev` — local sync API (see README.md)
 - `npx tsc --noEmit`
 
 ## Deployment
@@ -37,6 +39,10 @@ lib/woodpecker.ts      sets, blocks, reviews, difficulty: all training rules liv
 lib/stockfish-client.ts StockfishClient (batch) and LiveEngine (study panel)
 lib/backup.ts          full backup and restore
 lib/rating-history.ts  Chess.com rating over time, rebuilt from public game archives
+lib/sync/              device sync: engine.ts runs it, merge.ts has the rules, local.ts reads and writes this browser
+server/sync/           the sync API (Lambda and DynamoDB; in memory for local use)
+lib/home-address.ts    moves progress from www to the bare domain, once
+infra/aws/             the AWS stack and its runbook; scripts/deploy-aws.sh deploys it
 
 /app/training          WoodpeckerTrainer → TacticBoard, StockfishAnalysis (study panel)
 /app/training-plan     Progress → ImprovementCharts (mastered, puzzle rating, Chess.com rating on one timeline)
@@ -58,7 +64,10 @@ Extra tools (Threat Detection, Drill Tactics, Custom Puzzles, Tools, Dashboard) 
 5. **Bump `ANALYSIS_VERSION`** when the analysis method changes, so stored results are redone.
 6. **Lichess convention:** `fen` is before the opponent's move `moves[0]`; the player's solution starts at `moves[1]`.
 7. **Chess.com API:** lowercase usernames, no custom `User-Agent` header (mobile Safari blocks it). It publishes only the highest and lowest puzzle rating, not the current one.
-8. localStorage is unavailable during server rendering: read it in an effect or behind a `typeof window` check.
+8. **The site is a static export** (`output: "export"`): no server code in pages, no dynamic routes without `generateStaticParams`.
+9. **A new field on a puzzle, set or setting must be added to `lib/sync/schema.ts`**, or it stays on one device. The type check catches puzzles and sets.
+10. **`ctt_sync_*` keys hold the private link.** They never go into a backup, a copy or a log.
+11. localStorage is unavailable during server rendering: read it in an effect or behind a `typeof window` check.
 
 ## AWS (the site is moving there)
 - Own AWS account for this app only, CLI profile `chess-trainer`. Always pass that profile. Never use another AWS account or its keys for this app.

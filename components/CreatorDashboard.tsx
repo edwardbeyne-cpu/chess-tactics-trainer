@@ -595,7 +595,7 @@ function SetCard({ set, onDelete }: { set: CreatorSet; onDelete: () => void }) {
         </button>
 
         <Link
-          href={`/app/train/${set.shareCode}`}
+          href={`/app/train?code=${set.shareCode}`}
           style={{
             backgroundColor: "#0f1621",
             border: "1px solid #2e3a5c",

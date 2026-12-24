@@ -2,6 +2,7 @@
 
 import { useState, useEffect, Suspense } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { cachedPuzzlesByTheme } from "@/data/lichess-puzzles";
 import patterns from "@/data/patterns";
 import {
@@ -292,7 +293,8 @@ function CreatorPuzzleTrainer({ set }: { set: CreatorSet }) {
 
 // ── Main Export ──────────────────────────────────────────────────────────
 
-export default function TrainSetClient({ code }: { code: string }) {
+export default function TrainSetClient() {
+  const code = (useSearchParams().get("code") ?? "").toUpperCase();
   const [set, setSet] = useState<CreatorSet | null | "loading">("loading");
   const [started, setStarted] = useState(false);
 

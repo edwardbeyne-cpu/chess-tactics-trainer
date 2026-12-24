@@ -96,7 +96,7 @@ function Copies({ copies, onChange }: { copies: SafetyCopy[]; onChange: () => vo
   const now = useNow();
   return (
     <div style={{ marginTop: "1rem", paddingTop: "0.9rem", borderTop: "1px solid #2e3a5c" }}>
-      <div style={{ color: "#e2e8f0", fontWeight: 600, fontSize: "0.9rem", marginBottom: "0.5rem" }}>Saved copies</div>
+      <div style={{ color: "#e2e8f0", fontWeight: 600, fontSize: "0.9rem", marginBottom: "0.5rem" }}>Kept from before linking</div>
       {copies.map((c) => (
         <div key={c.savedAt} style={{ ...ROW, justifyContent: "space-between", padding: "0.35rem 0" }}>
           <span style={{ color: "#94a3b8", fontSize: "0.85rem", flex: "1 1 180px" }}>{c.what} ({timeAgo(c.savedAt, now)})</span>

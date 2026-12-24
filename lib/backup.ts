@@ -1,6 +1,6 @@
 /** Full backup and restore of everything this browser has saved. */
 
-interface FullBackup {
+export interface FullBackup {
   format: "ctt-full-backup";
   version: 1;
   exportedAt: string;
@@ -9,11 +9,17 @@ interface FullBackup {
 
 /**
  * The link to the player's other devices. Whoever has it can change the
- * progress, so it never goes into a file that may be sent around.
+ * progress, so it never goes into a file or a copy.
  */
 const PRIVATE_PREFIX = "ctt_sync_";
 
-function everythingSaved(): Record<string, string> {
+/** Is this one of the app's own entries, rather than something else's on the same address? */
+export function isAppKey(key: string): boolean {
+  return key.startsWith("ctt_") || key === "subscription_status";
+}
+
+/** Everything saved in this browser for this address, the link to other devices included. */
+export function everythingSaved(): Record<string, string> {
   const keys: Record<string, string> = {};
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
@@ -23,11 +29,21 @@ function everythingSaved(): Record<string, string> {
   return keys;
 }
 
+const withoutLink = (keys: Record<string, string>): Record<string, string> =>
+  Object.fromEntries(Object.entries(keys).filter(([key]) => !key.startsWith(PRIVATE_PREFIX)));
+
+/** Everything saved here that may be copied: all but the link to other devices. */
+export function savedKeys(): Record<string, string> {
+  return withoutLink(everythingSaved());
+}
+
+export function toBackup(keys: Record<string, string>, when = Date.now()): FullBackup {
+  return { format: "ctt-full-backup", version: 1, exportedAt: new Date(when).toISOString(), keys };
+}
+
 /** `unsaved` replaces saved values, for progress the browser refused to store. */
 export function buildFullBackup(unsaved: Record<string, string> = {}): string {
-  const keys = Object.fromEntries(Object.entries(everythingSaved()).filter(([k]) => !k.startsWith(PRIVATE_PREFIX)));
-  const backup: FullBackup = { format: "ctt-full-backup", version: 1, exportedAt: new Date().toISOString(), keys: { ...keys, ...unsaved } };
-  return JSON.stringify(backup, null, 2);
+  return JSON.stringify(toBackup({ ...savedKeys(), ...unsaved }), null, 2);
 }
 
 export function parseBackup(text: string): FullBackup | null {
@@ -58,7 +74,7 @@ export function restoreBackup(backup: FullBackup): boolean {
     localStorage.clear();
     for (const [key, value] of Object.entries(keys)) localStorage.setItem(key, value);
   };
-  const wanted = Object.fromEntries(Object.entries(backup.keys).filter(([k]) => !k.startsWith(PRIVATE_PREFIX)));
+  const wanted = withoutLink(backup.keys);
   const essential = Object.fromEntries(Object.entries(wanted).filter(([k]) => !REBUILDABLE.includes(k)));
   for (const keys of [wanted, essential]) {
     try {

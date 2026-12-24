@@ -16,8 +16,10 @@ describe("username", () => {
 
   it("forgets this app's data only", () => {
     storage.setItem("ctt_woodpecker", "x");
+    storage.setItem("ctt_sync_link", "secret"); // or the next player would sync into the old one's progress
     storage.setItem("other_app", "keep");
     disconnectProfile();
+    expect(storage.getItem("ctt_sync_link")).toBeNull();
     expect(storage.getItem("ctt_woodpecker")).toBeNull();
     expect(storage.getItem("other_app")).toBe("keep");
   });

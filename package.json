@@ -5,10 +5,11 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start",
+    "start": "node infra/aws/local/serve.mjs",
     "lint": "eslint",
     "test": "vitest run",
-    "sync:dev": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/sync-dev.ts"
+    "sync:dev": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/sync-dev.ts",
+    "check:site": "node infra/aws/local/check.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1197.0",
