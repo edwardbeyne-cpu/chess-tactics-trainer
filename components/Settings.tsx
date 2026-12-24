@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useEffect, useState, useRef } from "react";
 import { Chess } from "chess.js";
 import {
   getPGNs,
@@ -21,6 +21,9 @@ import DataExport from "./DataExport";
 import Link from "next/link";
 import { disconnectProfile, getUsername } from "@/lib/profile";
 import { loadPuzzleSettings, savePuzzleSettings } from "./PuzzleSettingsModal";
+import SyncCard from "./SyncCard";
+import { isLinked, sync } from "@/lib/sync/client";
+import { SYNC_ENABLED } from "@/lib/sync/link";
 
 // TODO Sprint 4: run Stockfish on each position to identify tactical moments
 
@@ -461,7 +464,8 @@ function AccountSection() {
   function switchAccount() {
     const sure = window.confirm(
       "Use a different Chess.com account?\n\n" +
-      "This clears the puzzles and progress saved in this browser. Download a backup first if you want to keep them."
+      "This clears the puzzles and progress saved in this browser. Download a backup first if you want to keep them." +
+      (isLinked() ? "\n\nIt also stops syncing here. Your other devices keep their progress." : "")
     );
     if (!sure) return;
     disconnectProfile();
@@ -562,6 +566,13 @@ export default function Settings() {
   const [customGoal, setCustomGoal] = useState<string>("");
   const [goalSaved, setGoalSaved] = useState(false);
 
+  // Settings changed on a linked device: show them here as well.
+  const [pulls, setPulls] = useState(0);
+  useEffect(() => sync.onApplied(() => {
+    setPulls((n) => n + 1);
+    setDailyGoalState(getDailyTargetSettings().dailyGoal);
+  }), []);
+
   function handleGoalSelect(goal: number) {
     setDailyGoalState(goal);
     setCustomGoal("");
@@ -629,6 +640,8 @@ export default function Settings() {
 
       <AccountSection />
 
+      {SYNC_ENABLED && <SyncCard />}
+
       {/* Sprint 10: Daily Puzzle Goal */}
       <div style={{ backgroundColor: "#1a1a2e", border: "1px solid #2e3a5c", borderRadius: "12px", padding: "1.5rem", marginBottom: "1.5rem" }}>
         <h2 style={{ color: "#e2e8f0", fontSize: "1.2rem", fontWeight: "bold", marginBottom: "0.4rem" }}>
@@ -695,12 +708,12 @@ export default function Settings() {
       </div>
 
       {/* Sprint 41: Training Options */}
-      <TrainingOptionsSection />
+      <TrainingOptionsSection key={`cct${pulls}`} />
 
-      <BoardAidsSection />
+      <BoardAidsSection key={`aids${pulls}`} />
 
       {/* Sprint 9: Board & Piece Themes */}
-      <BoardThemeSettings />
+      <BoardThemeSettings key={`theme${pulls}`} />
 
       {/* Rating Tracking Section — Sprint 4 */}
       <RatingTrackingSection />
@@ -823,7 +836,9 @@ export default function Settings() {
         </h2>
         <p style={{ color: "#64748b", fontSize: "0.85rem", lineHeight: 1.6, margin: 0 }}>
           All data (attempts, SRS state, XP, streaks, uploaded PGNs, rating history) is stored locally in your browser&apos;s localStorage.
-          No account or cloud storage is used in this version.
+          {SYNC_ENABLED
+            ? "Nothing leaves this browser unless you turn on sync. Then your sets, progress, level and settings are also kept on the sync server."
+            : "No account or cloud storage is used in this version."}
         </p>
         <div style={{ marginTop: "1rem", display: "flex", gap: "0.75rem", flexWrap: "wrap" }}>
           {[
