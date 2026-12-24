@@ -225,7 +225,8 @@ await check("www: progress moves to an empty bare domain, and stays on www", asy
   await page.until(settled, "a second visit");
   await sleep(500);
   same(await page.js("return /is now here/.test(document.body.innerText)"), false, "note shown again");
-  const { ctt_handed_over: _, ...onWww } = await saved(visitor, WWW);
+  const onWww = await saved(visitor, WWW);
+  delete onWww.ctt_handed_over; // www's own note
   same(Object.entries(onWww).sort(), Object.entries(before).sort(), "data left on www");
 });
 
@@ -318,6 +319,23 @@ await check("www: trained on in an old www tab after the move, that is kept too"
   await page.go(`${WWW}/app/training`);
   await page.until("/You also have progress from www[^]*5 puzzles mastered[^]*6 puzzles mastered/.test(document.body.innerText)", "the question");
   same(await page.js(`return [${MASTERED}, localStorage.ctt_later]`), [5, "here"], "bare domain untouched");
+});
+
+await check("www: a browser that is full to the last byte", async (visitor) => {
+  await seed(visitor, WWW, progress(11));
+  const fill = await visitor.open(`${WWW}/manifest.json`);
+  await fill.until("document.readyState === 'complete'", "a blank page");
+  const size = await fill.js("let part='x'.repeat(1<<20), all=''; while (part) { try { localStorage.ctt_big = all + part; all += part; } catch { part = part.slice(part.length / 2 + 0.5); } } return all.length");
+  await fill.close();
+  const before = await saved(visitor, WWW);
+  const page = await visitor.open(`${WWW}/app/training-plan`);
+  await page.until(`location.origin === '${HOME}' && ${settled} && ${MASTERED} === 11`, "the move", 40_000);
+  same(await page.js("return localStorage.ctt_big?.length"), size, "the big entry");
+  same(await saved(visitor, WWW), before, "data left on www");
+  await page.go(`${WWW}/app/training-plan`); // there was no room for www's note, so it is sent again
+  await page.until(`location.origin === '${HOME}' && ${settled}`, "a second visit", 40_000);
+  same((await page.js(`return ${COPIES}`)).length, 1, "copies");
+  return `${(size / 1e6).toFixed(1)} million characters`;
 });
 
 await check("www: ?stay opens www's own data without moving", async (visitor) => {

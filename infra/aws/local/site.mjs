@@ -29,12 +29,14 @@ function securityHeaders(policy, domain) {
   return headers;
 }
 
-/** `sync` stands in for the Lambda; by default it is the template's placeholder. */
-export function createSite({ folder, domain = "chesstacticstrainer.com", sync } = {}) {
+/**
+ * `sync` stands in for the Lambda; by default it is the template's placeholder.
+ * @param {{ folder: string, domain?: string, sync?: (event: object) => Promise<{ statusCode?: number, headers?: Record<string, string>, body?: string }> }} options
+ * @returns {(request: { method?: string, url?: string, headers: object, body?: string }) => Promise<{ status: number, headers: Record<string, string>, body: Buffer }>}
+ */
+export function createSite({ folder, domain = "chesstacticstrainer.com", sync }) {
   const { Resources } = loadTemplate();
-  const root = resolve(folder ?? "out");
-  // A list of exact names, because S3 minds capitals and a Mac's disk does not.
-  const keys = new Set(listFiles(root));
+  const root = resolve(folder);
   const config = Resources.Distribution.Properties.DistributionConfig;
   const cleanUrls = functionFrom(Resources.CleanUrls.Properties.FunctionCode, "handler");
   const placeholder = { exports: {} };
@@ -45,7 +47,8 @@ export function createSite({ folder, domain = "chesstacticstrainer.com", sync } 
   function readObject(uri) {
     let key;
     try { key = decodeURIComponent(uri).replace(/^\//, ""); } catch { return { status: 403 }; }
-    if (!keys.has(key)) return { status: 403 };
+    // Compared with exact names, because S3 minds capitals and a Mac's disk does not.
+    if (!listFiles(root).includes(key)) return { status: 403 };
     const { type, cache } = headersFor(key);
     return { status: 200, headers: { "content-type": type, "cache-control": cache }, body: readFileSync(join(root, key)) };
   }
