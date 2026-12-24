@@ -31,7 +31,7 @@ export function parseBackup(text: string): FullBackup | null {
 }
 
 /** Large results the app works out again by itself. */
-const REBUILDABLE = ["ctt_game_analysis", "ctt_threat_detection_game_puzzles", "ctt_analysis_debug"];
+const REBUILDABLE = ["ctt_game_analysis", "ctt_moments", "ctt_threat_detection_game_puzzles", "ctt_analysis_debug"];
 
 /**
  * Replace everything saved here with the backup. When it is too big, results

@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 const mainNavItems: Array<{ href: string; label: string }> = [
   { href: "/app/training", label: "Training" },
   { href: "/app/drills", label: "Drills" },
+  { href: "/app/my-games", label: "My Games" },
   { href: "/app/training-plan", label: "Progress" },
 ];
 

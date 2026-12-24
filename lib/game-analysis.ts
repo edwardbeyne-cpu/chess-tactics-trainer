@@ -3,9 +3,10 @@
 // up, which were taken, and puzzles built from the ones that were missed.
 
 import { Chess, type Square } from "chess.js";
+import { ANALYSIS_HEARTBEAT_KEY, momentScanStepsAside } from "@/lib/scan-turn";
 
 type Platform = "chesscom" | "lichess";
-type GameResult = {
+export type GameResult = {
   pgn: string;
   playerColor: string;
   url?: string;
@@ -498,7 +499,7 @@ function detectDiscovered(afterFen: string, vacated: string, movedTo: string, ou
  * label. Falls back to the kind of move (capture, check, promotion, quiet)
  * when no specific motif is recognized.
  */
-function classifyMotif(fen: string, pv: string[], mate: number | null): string {
+export function classifyMotif(fen: string, pv: string[], mate: number | null): string {
   try {
     const c = new Chess(fen);
     const first = pv[0];
@@ -972,9 +973,6 @@ export type AnalysisProgress =
   | { phase: "fetching" }
   | { phase: "checking"; done: number; total: number };
 
-/** Written while a run is alive, so other tabs can tell running from crashed. */
-export const ANALYSIS_HEARTBEAT_KEY = "ctt_analysis_heartbeat";
-
 export async function runGameAnalysis(
   username: string,
   platform: Platform = "chesscom",
@@ -1004,6 +1002,7 @@ export async function runGameAnalysis(
       return false;
     }
 
+    await momentScanStepsAside();
     const scan = await scanGames(games, (done, total) => onProgress?.({ phase: "checking", done, total }));
     const missed = scan.missed;
     dbg(`[CTT] Checked ${scan.positionsChecked} positions: ${missed.length} missed chances`);
