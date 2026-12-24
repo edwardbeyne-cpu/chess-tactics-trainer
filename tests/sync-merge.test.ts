@@ -23,9 +23,11 @@ const puzzle = (n: number): WoodpeckerPuzzle => ({
 
 function attempt(p: WoodpeckerPuzzle, r: Random): WoodpeckerPuzzle {
   const good = r.chance(0.6);
+  const lastAttemptAt = 1 + r.int(9);
   return {
     ...p, attempts: p.attempts + r.int(2) + (p.attempts ? 0 : 1), solves: p.solves + (good ? 1 : 0),
-    bestTimeMs: good ? r.pick([4000, 20000]) : null, lastAttemptAt: 1 + r.int(9), firstTry: r.chance(0.5), firstTryAt: 1 + r.int(3),
+    bestTimeMs: good ? r.pick([4000, 20000]) : null, lastAttemptAt, firstTry: r.chance(0.5), firstTryAt: 1 + r.int(3),
+    ...(!p.masteredAt && lastAttemptAt > 1 && r.chance(0.6) && { masteredAt: 1 + r.int(lastAttemptAt - 1) }),
     ...(r.chance(0.6) && { reviewStage: r.int(4), dueAt: r.int(5) }), ...(r.chance(0.2) && { editedAt: r.int(4) }),
   };
 }
@@ -140,9 +142,12 @@ describe("combining devices", () => {
         for (const [puzzleId, at] of newest) {
           const kept = out!.puzzles.find((p) => p.id === puzzleId);
           expect(kept?.lastAttemptAt, `attempt lost, seed ${seed}`).toBe(at);
-          // The whole record comes from one device, never a mixture.
+          // The whole record comes from one device, never a mixture. Only the
+          // date of first mastering is the earliest that any of them knows.
           const sources = from.flatMap((s) => s.puzzles).filter((p) => p.id === puzzleId);
-          expect(sources).toContainEqual(kept);
+          expect(sources.map((p) => ({ ...p, masteredAt: undefined }))).toContainEqual({ ...kept, masteredAt: undefined });
+          const dates = sources.flatMap((p) => p.masteredAt ?? []);
+          expect(kept?.masteredAt, `first mastered, seed ${seed}`).toBe(dates.length ? Math.min(...dates) : undefined);
         }
         // More tried puzzles than places is the one case where a set may grow.
         expect(ids.length, `size, seed ${seed}`).toBe(Math.max(SIZE, newest.size));

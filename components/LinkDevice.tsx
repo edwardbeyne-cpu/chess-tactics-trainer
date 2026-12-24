@@ -59,6 +59,7 @@ export default function LinkDevice() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [unanswered, setUnanswered] = useState<Credentials | null>(null);
+  const [opened, setOpened] = useState(false); // and not pasted
 
   const look = useCallback(async (who: Credentials) => {
     setUnanswered(null);
@@ -89,8 +90,10 @@ export default function LinkDevice() {
       const clean = () => window.history.replaceState(null, "", pathname);
       clean();
       setTimeout(clean); // the router keeps its own copy of the address until it is told as well
-      if (who) void look(who);
-      else setError("That isn't a complete link. Copy it again on the other device.");
+      if (who) {
+        setOpened(true);
+        void look(who);
+      } else setError("That isn't a complete link. Copy it again on the other device.");
     };
     takeFromAddress();
     window.addEventListener("hashchange", takeFromAddress);
@@ -102,6 +105,7 @@ export default function LinkDevice() {
     const who = parseLink(pasted);
     if (!who) return setError("That isn't a complete link. Copy it again on the other device.");
     setPasted("");
+    setOpened(false);
     void look(who);
   }
 
@@ -203,6 +207,12 @@ export default function LinkDevice() {
               >
                 Download it again
               </button>
+            </p>
+          )}
+          {/* A page can clean its address bar, but not the browser's history. */}
+          {opened && (
+            <p style={{ ...TEXT, fontSize: "0.9rem" }}>
+              The private link is still in this browser&apos;s history. If other people use this device, delete it there. Next time, paste the link instead of opening it.
             </p>
           )}
           <Link href="/app/training" style={PRIMARY}>Start training</Link>

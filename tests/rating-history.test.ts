@@ -81,6 +81,6 @@ describe("puzzle rating history", () => {
     }));
     updateTacticsRating(1500, true);
     const { tacticsRating, tacticsRatingHistory } = getTacticsRatingData();
-    expect(tacticsRatingHistory).toEqual([{ date: "2026-12-10", rating: 1490 }, { date: "2026-12-14", rating: tacticsRating }]);
+    expect(tacticsRatingHistory).toEqual([{ date: "2026-12-10", rating: 1490 }, { date: "2026-12-14", rating: tacticsRating, at: Date.now() }]);
   });
 });

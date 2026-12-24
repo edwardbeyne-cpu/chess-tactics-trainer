@@ -1,7 +1,7 @@
 /** Turns a document into the parts that are sent and stored, and back. */
 
 import type { StoredGameAnalysis } from "@/lib/game-analysis";
-import type { WoodpeckerPuzzle, WoodpeckerSet } from "@/lib/woodpecker";
+import { masteredWithoutLimit, setRule, type WoodpeckerPuzzle, type WoodpeckerSet } from "@/lib/woodpecker";
 import {
   isValidPart, parseSetPart, setPart, SYNC_VERSION,
   type FixedPuzzle, type LayoutPart, type MetaPart, type PartKey, type ProgressPart, type ProgressRow, type SyncDoc,
@@ -21,10 +21,21 @@ function fixedFields(p: WoodpeckerPuzzle): FixedPuzzle {
   return { id, fen, solution, rating, theme, source, ...(meta && { meta: sortKeys(meta as Record<string, unknown>) as typeof meta }) };
 }
 
-function progressRow(p: WoodpeckerPuzzle): ProgressRow | null {
+/**
+ * When the puzzle was first mastered, unless that only counts while a set that
+ * normally has a time limit has none. Every device works that date out from the
+ * last attempt by itself, and drops it when the limit is back. If it were sent,
+ * an older copy of the set would bring it back after that.
+ */
+function masteredDate(s: WoodpeckerSet, p: WoodpeckerPuzzle): number | null {
+  const neverLimited = s.kind === "calculation" && setRule(s) === "anySolve";
+  return masteredWithoutLimit(p) && !neverLimited ? null : p.masteredAt ?? null;
+}
+
+function progressRow(s: WoodpeckerSet, p: WoodpeckerPuzzle): ProgressRow | null {
   const row: ProgressRow = [
     p.id, p.attempts, p.solves, p.bestTimeMs, p.lastAttemptAt,
-    p.firstTry ?? null, p.firstTryAt ?? null, p.reviewStage ?? null, p.dueAt ?? null, p.editedAt ?? null,
+    p.firstTry ?? null, p.firstTryAt ?? null, p.reviewStage ?? null, p.dueAt ?? null, p.editedAt ?? null, masteredDate(s, p),
   ];
   const [, attempts, solves, bestTimeMs, lastAttemptAt, ...rest] = row;
   const untouched = !attempts && !solves && bestTimeMs === null && !lastAttemptAt && rest.every((v) => v === null);
@@ -32,8 +43,8 @@ function progressRow(p: WoodpeckerPuzzle): ProgressRow | null {
 }
 
 function withProgress(p: FixedPuzzle, row: ProgressRow | undefined): WoodpeckerPuzzle {
-  const [, attempts, solves, bestTimeMs, lastAttemptAt, firstTry, firstTryAt, reviewStage, dueAt, editedAt] =
-    row ?? [p.id, 0, 0, null, 0, null, null, null, null, null];
+  const [, attempts, solves, bestTimeMs, lastAttemptAt, firstTry, firstTryAt, reviewStage, dueAt, editedAt, masteredAt] =
+    row ?? [p.id, 0, 0, null, 0, null, null, null, null, null, null];
   return {
     ...p, attempts, solves, bestTimeMs, lastAttemptAt,
     ...(firstTry !== null && { firstTry }),
@@ -41,6 +52,7 @@ function withProgress(p: FixedPuzzle, row: ProgressRow | undefined): WoodpeckerP
     ...(reviewStage !== null && { reviewStage }),
     ...(dueAt !== null && { dueAt }),
     ...(editedAt !== null && { editedAt }),
+    ...(masteredAt !== null && { masteredAt }),
   };
 }
 
@@ -57,7 +69,7 @@ function layoutPart(s: WoodpeckerSet): LayoutPart {
 function progressPart(s: WoodpeckerSet): ProgressPart {
   return {
     cursor: s.cursor, unlockedBlocks: s.unlockedBlocks, masteryRule: s.masteryRule, ruleAt: s.ruleAt,
-    completedAt: s.completedAt, rows: s.puzzles.map(progressRow).filter((r): r is ProgressRow => r !== null),
+    completedAt: s.completedAt, rows: s.puzzles.map((p) => progressRow(s, p)).filter((r): r is ProgressRow => r !== null),
   };
 }
 

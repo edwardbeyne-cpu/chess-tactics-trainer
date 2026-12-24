@@ -242,7 +242,8 @@ export class SyncEngine {
   private async exchange(link: Link): Promise<void> {
     for (let round = 0; round < MAX_ROUNDS; round++) {
       const known = this.remote;
-      if (this.wantPull || !known || known.profile !== link.profile || readState().rev !== known.rev) {
+      const pulling = this.wantPull || !known || known.profile !== link.profile || readState().rev !== known.rev;
+      if (pulling) {
         this.wantPull = false;
         this.remote = await this.fetchRemote(link);
         if (!this.stillLinked(link)) return;
@@ -259,7 +260,10 @@ export class SyncEngine {
         if (!this.stillLinked(link)) return;
         this.accepted(base, change, rev);
       } catch (e) {
-        if (!(e instanceof ApiError) || e.problem !== "conflict") throw e;
+        // The server also refuses dates from a clock that has gone wrong since the
+        // last pull. Pulling again checks the clock, and corrects those dates.
+        const again = e instanceof ApiError && (e.problem === "conflict" || (e.problem === "refused" && !pulling));
+        if (!again) throw e;
         this.wantPull = true;
         await new Promise((r) => setTimeout(r, 50 + Math.random() * 250)); // let the other device finish
       }
@@ -287,7 +291,7 @@ export class SyncEngine {
     const now = Date.now();
     if (!savingWorks()) throw new Stopped("storage"); // may have changed while waiting
     if (clockIsWrong(pulled.now)) throw new Stopped("clock");
-    fixFutureDates(now);
+    fixFutureDates(pulled.now);
     return { profile: link.profile, rev: pulled.rev, parts: pulled.parts, doc: pulled.parts.size ? fromParts(pulled.parts, now) : emptyDoc() };
   }
 

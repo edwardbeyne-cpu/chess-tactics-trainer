@@ -1235,7 +1235,10 @@ export function updateTacticsRating(puzzleRating: number, won: boolean): EloUpda
   const two = (n: number) => String(n).padStart(2, "0");
   const today = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
   const histFiltered = data.tacticsRatingHistory.filter((h) => h.date < today);
-  histFiltered.push({ date: today, rating: newRating, at: now.getTime() });
+  // Linked devices keep the latest rating, so it is never dated before the one
+  // it replaces, even if that came from a clock that is ahead of this one.
+  const updatedAt = Math.max(now.getTime(), (data.updatedAt ?? 0) + 1);
+  histFiltered.push({ date: today, rating: newRating, at: updatedAt });
   // Keep last 365 days
   const trimmedHistory = histFiltered.slice(-365);
 
@@ -1254,7 +1257,7 @@ export function updateTacticsRating(puzzleRating: number, won: boolean): EloUpda
     tacticsRatingHistory: trimmedHistory,
     totalPuzzlesRated: data.totalPuzzlesRated + 1,
     lastMilestoneAt: milestoneHit !== null ? newRating : data.lastMilestoneAt,
-    updatedAt: now.getTime(),
+    updatedAt,
   };
 
   saveTacticsRatingData(updated);

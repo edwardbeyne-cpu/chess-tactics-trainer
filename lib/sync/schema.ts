@@ -82,10 +82,10 @@ export interface LayoutPart {
   covered?: Array<{ at: number; puzzle: FixedPuzzle | null }>;
 }
 
-/** id, attempts, solves, bestTimeMs, lastAttemptAt, firstTry, firstTryAt, reviewStage, dueAt, editedAt */
+/** id, attempts, solves, bestTimeMs, lastAttemptAt, firstTry, firstTryAt, reviewStage, dueAt, editedAt, masteredAt */
 export type ProgressRow = [
   string, number, number, number | null, number,
-  boolean | null, number | null, number | null, number | null, number | null,
+  boolean | null, number | null, number | null, number | null, number | null, number | null,
 ];
 
 export interface ProgressPart {
@@ -100,7 +100,7 @@ export interface ProgressPart {
 /** The fields of a set or puzzle that travel. Compared with the real types below. */
 type Exact<A, B> = [Exclude<A, B>, Exclude<B, A>] extends [never, never] ? true : never;
 type PuzzleFields = keyof FixedPuzzle
-  | "attempts" | "solves" | "bestTimeMs" | "lastAttemptAt" | "firstTry" | "firstTryAt" | "reviewStage" | "dueAt" | "editedAt";
+  | "attempts" | "solves" | "bestTimeMs" | "lastAttemptAt" | "firstTry" | "firstTryAt" | "reviewStage" | "dueAt" | "editedAt" | "masteredAt";
 type SetFields = "id" | "puzzles" | keyof LayoutPart | Exclude<keyof ProgressPart, "rows">;
 export const EVERY_FIELD_SYNCS: [Exact<keyof WoodpeckerPuzzle, PuzzleFields>, Exact<keyof WoodpeckerSet, SetFields>] = [true, true];
 
@@ -147,9 +147,18 @@ const UCI = /^[a-h][1-8][a-h][1-8][qrbn]?$/;
 
 const DAY_MS = 86_400_000;
 
-function checksAt(now: number) {
-  // A wrong clock must not be able to plant results that win for ever.
-  const past = int(0, now + DAY_MS);
+/** How far a device's clock may be off. Beyond some minutes, "the most recent attempt" would mean the wrong thing. */
+export const CLOCK_TOLERANCE_MS = 10 * 60_000;
+/**
+ * The server takes nothing dated further ahead than this, a little more than
+ * a clock may be off. Results from a clock that is hours ahead would beat every
+ * later attempt until then. It also means that such a date was never shared,
+ * so the device that has it is free to correct it: see fixFutureDates().
+ */
+export const MAX_AHEAD_MS = 15 * 60_000;
+
+function checksAt(now: number, ahead: number) {
+  const past = int(0, now + ahead);
   const soon = int(0, now + 400 * DAY_MS);
   const count = int(0, 1_000_000);
   // Solve times come from two clock readings, so a clock change can make them odd.
@@ -175,7 +184,7 @@ function checksAt(now: number) {
     covered: optional(list(shape<{ at: number; puzzle: unknown }>({ at: int(0, LIMITS.puzzlesPerSet), puzzle: orNull(puzzle) }), LIMITS.puzzlesPerSet)),
   });
 
-  const row = [text(200, /\S/), count, count, orNull(ms), past, orNull(flag), orNull(past), orNull(int(0, 100)), orNull(soon), orNull(past)];
+  const row = [text(200, /\S/), count, count, orNull(ms), past, orNull(flag), orNull(past), orNull(int(0, 100)), orNull(soon), orNull(past), orNull(past)];
   const progress = shape<ProgressPart>({
     cursor: int(0, LIMITS.puzzlesPerSet), unlockedBlocks: optional(int(1, 1000)),
     masteryRule: optional(oneOf("under10s", "anySolve")), ruleAt: optional(past), completedAt: orNull(past),
@@ -222,7 +231,7 @@ function checksAt(now: number) {
 }
 
 export function isValidLevel(level: unknown, now: number): boolean {
-  return checksAt(now).level(level);
+  return checksAt(now, DAY_MS).level(level);
 }
 
 function isValidSetting(key: SettingKey, value: string): boolean {
@@ -255,9 +264,12 @@ export function isPartKey(key: string): boolean {
   return key === "meta" || key === "analysis" || parseSetPart(key) !== null;
 }
 
-/** Is this a complete and plausible value for that part? */
-export function isValidPart(key: string, value: unknown, now: number): boolean {
-  const checks = checksAt(now);
+/**
+ * Is this a complete and plausible value for that part? Devices don't look
+ * closely at dates: the server has done that, and its clock is the better one.
+ */
+export function isValidPart(key: string, value: unknown, now: number, ahead = DAY_MS): boolean {
+  const checks = checksAt(now, ahead);
   if (key === "meta") return checks.meta(value);
   if (key === "analysis") return checks.analysis(value);
   const part = parseSetPart(key);

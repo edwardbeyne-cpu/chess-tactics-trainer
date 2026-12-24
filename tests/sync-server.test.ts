@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { FakeDynamo } from "./fake-dynamo";
+import { CLOCK_TOLERANCE_MS } from "@/lib/sync/schema";
 import { createSyncHandler, type SyncHandler } from "@/server/sync/handler";
 import { DynamoStore } from "@/server/sync/dynamo-store";
 import { toLambda } from "@/server/sync/lambda";
@@ -22,7 +23,7 @@ const layout = (label = "x", n = 3) => ({
     id: `p${i}`, fen: "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1", solution: ["a1a8"], rating: 1500, theme: text(60), source: "lichess",
   })),
 });
-const progress = (attempts = 1) => ({ cursor: 0, unlockedBlocks: 1, completedAt: null, rows: [["p0", attempts, 1, 4000, NOW, true, NOW, 0, NOW, null]] });
+const progress = (attempts = 1) => ({ cursor: 0, unlockedBlocks: 1, completedAt: null, rows: [["p0", attempts, 1, 4000, NOW, true, NOW, 0, NOW, null, NOW]] });
 
 function client(handle: SyncHandler, id = profileId(), secret = secretText()) {
   const call = async (path: string, body: unknown, over: { secret?: string; method?: string; address?: string; raw?: Uint8Array; gzip?: boolean } = {}) => {
@@ -146,7 +147,9 @@ describe.each(stores)("sync server with %s", (_, makeStore) => {
       ["script link", set({ ...layout(), puzzles: [{ ...layout().puzzles[0], meta: { gameUrl: "javascript:alert(1)" } }] })],
       ["bad position", set({ ...layout(), puzzles: [{ ...layout().puzzles[0], fen: "nonsense" }] })],
       ["repeated puzzle", set({ ...layout(), puzzles: [layout().puzzles[0], layout().puzzles[0]] })],
-      ["attempt from the future", set(layout(), { ...progress(), rows: [["p0", 1, 1, 4000, NOW + 3 * 86_400_000, null, null, null, null, null]] })],
+      ["attempt from the future", set(layout(), { ...progress(), rows: [["p0", 1, 1, 4000, NOW + 3_600_000, null, null, null, null, null, null]] })],
+      ["row from an older version", set(layout(), { ...progress(), rows: [["p0", 1, 1, 4000, NOW, null, null, null, null, null]] })],
+      ["setting from the future", { meta: { ...meta(), settings: { ctt_board_theme: { at: NOW + 3_600_000, value: "blue" } } } }],
       ["too many puzzles", set(layout("x", 5001))],
       ["not a number", set(layout(), { ...progress(), cursor: "0" })],
     ];
@@ -155,6 +158,13 @@ describe.each(stores)("sync server with %s", (_, makeStore) => {
     expect((await me.call(`/${me.id}/push`, { base: 0, put: { meta: meta() }, drop: [], more: 1 })).status).toBe(400);
     expect((await me.call(`/${me.id}/push`, [])).status).toBe(400);
     expect((await me.pull()).body.rev).toBe(0);
+  });
+
+  it("takes dates from a clock that is a few minutes ahead", async () => {
+    const { me } = setup();
+    await me.create();
+    const rows = [["p0", 1, 1, 4000, NOW + CLOCK_TOLERANCE_MS, true, null, null, null, null, null]];
+    expect((await me.push(0, { meta: meta(), "layout:own_1_a": layout(), "progress:own_1_a": { ...progress(), rows } })).status).toBe(200);
   });
 
   it("limits the size of a request, packed or not", async () => {

@@ -12,7 +12,7 @@ import type { TacticsRatingData } from "@/lib/storage";
 import { loadStore, saveStore, type WoodpeckerStore } from "@/lib/woodpecker";
 import { NO_EPOCH, wasTried } from "./merge";
 import { tidySet } from "./parts";
-import { isValidLevel, isValidPart, SETTING_KEYS, settingIsValid, type SyncDoc } from "./schema";
+import { isValidLevel, isValidPart, MAX_AHEAD_MS, SETTING_KEYS, settingIsValid, type SyncDoc } from "./schema";
 
 const LINK_KEY = "ctt_sync_link";
 const STATE_KEY = "ctt_sync_state";
@@ -119,29 +119,44 @@ function claim(store: WoodpeckerStore, device: string): boolean {
  * Results from the future would beat every later attempt on other devices.
  * They come from a clock that was wrong for a while, so date them now.
  *
- * Only call this once the server has confirmed the time. With a clock that is
- * behind, everything real would look like the future.
+ * Goes by the server's time, and only corrects what the server would refuse.
+ * That cannot have come from another device, whose copy would then win over a
+ * later attempt made here. Only call this once clockIsWrong() has said no.
  */
-export function fixFutureDates(now: number): void {
+export function fixFutureDates(serverNow: number): void {
+  const now = Date.now();
+  const limit = serverNow + MAX_AHEAD_MS;
   let changed = false;
-  const fix = <K extends string>(o: { [P in K]?: number | null }, keys: K[], limit: number) => {
-    for (const key of keys) if ((o[key] ?? 0) > limit) { o[key] = now; changed = true; }
+  const fix = <K extends string>(o: { [P in K]?: number | null }, keys: K[], latest = limit) => {
+    for (const key of keys) if ((o[key] ?? 0) > latest) { o[key] = now; changed = true; }
   };
   const { settings } = readState();
-  for (const setting of Object.values(settings)) fix(setting, ["at"], now + DAY_MS);
+  for (const setting of Object.values(settings)) fix(setting, ["at"]);
   if (changed) writeState({ settings });
 
   changed = false;
   const store = loadStore();
-  if (store.deletedSets) fix(store.deletedSets, Object.keys(store.deletedSets), now + DAY_MS);
+  if (store.deletedSets) fix(store.deletedSets, Object.keys(store.deletedSets));
   for (const set of store.sets) {
-    fix(set, ["createdAt", "completedAt", "tunedAt", "layoutAt", "ruleAt"], now + DAY_MS);
+    fix(set, ["createdAt", "completedAt", "tunedAt", "layoutAt", "ruleAt"]);
     for (const p of set.puzzles) {
-      fix(p, ["lastAttemptAt", "firstTryAt", "editedAt"], now + DAY_MS);
+      fix(p, ["lastAttemptAt", "firstTryAt", "editedAt", "masteredAt"]);
       fix(p, ["dueAt"], now + 60 * DAY_MS);
     }
   }
   if (changed) saveStore(store);
+
+  changed = false;
+  const level = readJson<TacticsRatingData>(LEVEL_KEY);
+  if (level) fix(level, ["updatedAt"]);
+  if (Array.isArray(level?.tacticsRatingHistory)) for (const h of level.tacticsRatingHistory) fix(h, ["at"]);
+  const analysis = readJson<StoredGameAnalysis>(ANALYSIS_KEY);
+  try {
+    if (changed) localStorage.setItem(LEVEL_KEY, JSON.stringify(level));
+    if (analysis && Date.parse(analysis.analyzedAt) > limit) {
+      localStorage.setItem(ANALYSIS_KEY, JSON.stringify({ ...analysis, analyzedAt: new Date(now).toISOString() }));
+    }
+  } catch { /* full: tried again at the next sync */ }
 }
 
 function readLevel(now: number): TacticsRatingData | null {
@@ -161,7 +176,11 @@ function readLevel(now: number): TacticsRatingData | null {
   return isValidLevel(level, now) ? level : null;
 }
 
-/** A setting that differs from what we last saw was changed here, just now. */
+/**
+ * A setting that differs from what we last saw was changed here, just now. On a
+ * device that is only joining, nobody has kept track of when it was changed:
+ * then what the linked devices have goes first.
+ */
 function readSettings(now: number, save: boolean): SyncDoc["settings"] {
   const known = readState().settings;
   const settings: SyncDoc["settings"] = { ...known };
@@ -169,7 +188,8 @@ function readSettings(now: number, save: boolean): SyncDoc["settings"] {
   for (const key of SETTING_KEYS) {
     const value = localStorage.getItem(key);
     if (value === null || value === known[key]?.value || !settingIsValid(key, value)) continue;
-    settings[key] = { at: Math.max(now, (known[key]?.at ?? 0) + 1), value };
+    const before = known[key];
+    settings[key] = { at: before || save ? Math.max(now, (before?.at ?? 0) + 1) : 0, value };
     changed = true;
   }
   if (changed && save) writeState({ settings });

@@ -5,7 +5,7 @@ import { ApiError, clockIsWrong, createProfile, pull, replaceSecret, type ApiPro
 import type { SyncEngine } from "./engine";
 import { newCredentials, newDeviceName, newEpochId, newSecret } from "./link";
 import {
-  hasProgress, keepSafetyCopy, peekLocal, readLink, readLocal, writeLink, writeLocal, writeState, type Link,
+  fixFutureDates, hasProgress, keepSafetyCopy, peekLocal, readLink, readLocal, writeLink, writeLocal, writeState, type Link,
 } from "./local";
 import { emptyDoc, mergeDocs, wasTried } from "./merge";
 import { fromParts, UnreadableData } from "./parts";
@@ -37,10 +37,11 @@ function asSetupError(e: unknown): SetupError {
 
 /** Make this device's data the start of a new generation, which every linked device then takes over. */
 function startEpoch(link: Link, after: number): void {
-  readLocal(link.device, Date.now()); // counts everything so far as this device's
+  readLocal(link.device, Date.now()); // gives the store this device's new name
   const store = loadStore();
   const at = Math.max(Date.now(), after + 1);
-  store.shared = { device: link.device, epoch: { at, id: newEpochId() }, solvedElsewhere: {} };
+  // What was solved on other devices stays theirs: they bring the same solves along when they are linked again.
+  store.shared = { device: link.device, epoch: { at, id: newEpochId() }, solvedElsewhere: store.shared?.solvedElsewhere ?? {} };
   if (!saveStore(store)) throw new SetupError("full");
 }
 
@@ -86,6 +87,8 @@ export type Side = "here" | "shared";
 export interface JoinPreview {
   who: Credentials;
   rev: number;
+  /** The server's clock. */
+  now: number;
   shared: SyncDoc;
   /** ask: two different histories, and the player has to say which one to keep. */
   plan: "take" | "merge" | "ask";
@@ -123,7 +126,7 @@ export async function previewJoin(who: Credentials): Promise<JoinPreview> {
     const mine = peekLocal(newDeviceName(), Date.now());
     const here = describeSide(mine);
     const there = describeSide(shared);
-    return { who, rev: pulled.rev, shared, plan: planJoin(mine, shared), here, there, suggested: moreProgress(here, there) };
+    return { who, rev: pulled.rev, now: pulled.now, shared, plan: planJoin(mine, shared), here, there, suggested: moreProgress(here, there) };
   } catch (e) {
     throw asSetupError(e);
   }
@@ -146,6 +149,7 @@ export async function completeJoin(engine: SyncEngine, preview: JoinPreview, kee
   const { who, shared, plan, rev } = preview;
   const link: Link = { ...who, device: newDeviceName() };
   try {
+    fixFutureDates(preview.now);
     const neverLinked = !loadStore().shared;
     const here = peekLocal(link.device, Date.now());
     const copy = (what: string, doc: SyncDoc) => {

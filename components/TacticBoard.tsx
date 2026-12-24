@@ -413,20 +413,14 @@ export function TacticBoard({ puzzleData, ratingLabel, onResult, onAdvance, onRe
     }
   }, [cctAllChecked, cctMode, cctUnlocked, onCctUnlocked]);
 
-  // Re-sync puzzleSettings when localStorage changes (e.g. SidebarPuzzleSettings saves)
+  // The sidebar changes the settings of the puzzle on the board. Settings saved
+  // by another tab, or from a linked device, wait for the next puzzle: a time
+  // limit that starts in the middle of an attempt could record a miss that the
+  // player never made.
   useEffect(() => {
-    function onStorage(e: StorageEvent) {
-      if (e.key === "ctt_puzzle_settings") {
-        setPuzzleSettings(loadPuzzleSettings());
-      }
-    }
-    window.addEventListener("storage", onStorage);
     function onCustom() { setPuzzleSettings(loadPuzzleSettings()); }
     window.addEventListener("ctt_puzzle_settings_changed", onCustom);
-    return () => {
-      window.removeEventListener("storage", onStorage);
-      window.removeEventListener("ctt_puzzle_settings_changed", onCustom);
-    };
+    return () => window.removeEventListener("ctt_puzzle_settings_changed", onCustom);
   }, []);
 
   // Reset timer when puzzle changes

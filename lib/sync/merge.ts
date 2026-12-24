@@ -52,9 +52,15 @@ export function wasTried(p: WoodpeckerPuzzle): boolean {
   return p.attempts > 0 || p.lastAttemptAt > 0;
 }
 
-/** Between equal attempts, a later review date is a review the player skipped. */
-function latest(a: WoodpeckerPuzzle, b: WoodpeckerPuzzle): WoodpeckerPuzzle {
-  return larger(a, b, (p) => [p.lastAttemptAt, p.editedAt ?? 0, p.attempts, p.solves, p.dueAt ?? -1, p.reviewStage ?? -1]);
+/**
+ * Between equal attempts, a later review date is a review the player skipped.
+ * Only the date of first mastering doesn't follow the last attempt: that is
+ * the earliest one, whichever device knows it.
+ */
+function latest({ masteredAt: atA, ...a }: WoodpeckerPuzzle, { masteredAt: atB, ...b }: WoodpeckerPuzzle): WoodpeckerPuzzle {
+  const masteredAt = Math.min(atA ?? Infinity, atB ?? Infinity);
+  const last = larger(a, b, (p) => [p.lastAttemptAt, p.editedAt ?? 0, p.attempts, p.solves, p.dueAt ?? -1, p.reviewStage ?? -1]);
+  return masteredAt < Infinity ? { ...last, masteredAt } : last;
 }
 
 /**

@@ -85,7 +85,8 @@ function AddDevice({ url }: { url: string }) {
         <button onClick={copy} style={QUIET}>{copied ? "Copied" : "Copy link"}</button>
       </div>
       <p style={{ ...TEXT, color: "#fbbf24", margin: 0 }}>
-        Keep this link private. Anyone who has it can see and change your progress.
+        Keep this link private. Anyone who has it can see and change your progress. An opened link stays in the browser&apos;s history: on a
+        computer that other people use, open this site and paste the link there instead.
       </p>
     </div>
   );
@@ -150,7 +151,8 @@ export default function SyncCard() {
             {busy ? "Turning on…" : "Turn on sync"}
           </button>
           <p style={{ ...TEXT, margin: "0.9rem 0 0" }}>
-            Already on, on another device? Open Settings there and choose &quot;Add a device&quot;.
+            Already on, on another device? Open Settings there and choose &quot;Add a device&quot;, then{" "}
+            <Link href="/app/link" style={{ color: "#93c5fd", textDecoration: "underline" }}>paste the link here</Link>.
           </p>
         </>
       ) : (

@@ -1,6 +1,7 @@
 /** Talks to the sync server. Error texts never contain the link or the data. */
 
 import type { Parts } from "./parts";
+import { CLOCK_TOLERANCE_MS } from "./schema";
 
 /** Always on the site's own address, so the browser keeps other sites away from it. */
 const API = "/api/sync";
@@ -78,9 +79,6 @@ async function fingerprints(parts: Parts): Promise<Record<string, string>> {
   return out;
 }
 
-const CLOCK_TOLERANCE_MS = 10 * 60_000;
-
-/** Beyond some minutes, "the most recent attempt" would mean the wrong thing. */
 export function clockIsWrong(serverNow: number): boolean {
   return Math.abs(Date.now() - serverNow) > CLOCK_TOLERANCE_MS;
 }

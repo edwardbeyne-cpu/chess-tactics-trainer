@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeStorage } from "./browser-stub";
 import { buildFullBackup, parseBackup, restoreBackup } from "@/lib/backup";
-import { updateTacticsRating } from "@/lib/storage";
+import { getTacticsRatingData, updateTacticsRating } from "@/lib/storage";
 import { SyncEngine } from "@/lib/sync/engine";
 import { linkUrl, parseLink } from "@/lib/sync/link";
 import { copyAsFile, readLink, readLocal, safetyCopies } from "@/lib/sync/local";
@@ -97,6 +97,21 @@ class Device {
     const doc = this.on(() => readLocal(readLink()!.device, Date.now()));
     const solved = Object.fromEntries(Object.entries(doc.solved).filter(([, days]) => Object.keys(days).length).sort());
     return JSON.parse(JSON.stringify({ ...doc, solved, sets: [...doc.sets].sort((a, b) => (a.id < b.id ? -1 : 1)) }));
+  }
+}
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+/** Do something on a device whose clock is this far ahead of the real time. */
+async function withClock<T>(ahead: number, work: () => T): Promise<Awaited<T>> {
+  vi.setSystemTime(Date.now() + ahead);
+  serverClock = -ahead;
+  try {
+    return await work();
+  } finally {
+    vi.setSystemTime(Date.now() - ahead);
+    serverClock = 0;
   }
 }
 
@@ -266,6 +281,48 @@ describe("linking", () => {
     expect(phone.shared()).toEqual(laptop.shared());
   });
 
+  it.each(["only on the laptop", "on both devices"])("does not double any day's count when sync is stopped %s and turned on again", async (where) => {
+    const { laptop, phone } = await pair();
+    phone.train(5);
+    await phone.sync();
+    await laptop.sync();
+    if (where === "on both devices") phone.on(() => phone.engine.unlink());
+    laptop.on(() => laptop.engine.unlink());
+    pass(60);
+    await laptop.share();
+    expect(today(laptop)).toBe(15);
+    laptop.train(1);
+    phone.train(2);
+    expect((await phone.join(laptop)).plan).toBe("merge");
+    for (const d of [laptop, phone]) await d.sync();
+    expect([today(laptop), today(phone)]).toEqual([18, 18]);
+    expect(phone.shared()).toEqual(laptop.shared());
+  });
+
+  it("keeps the settings of the linked devices when a device is linked again", async () => {
+    const { laptop, phone } = await pair();
+    phone.storage.setItem("ctt_board_theme", "classic");
+    phone.storage.setItem("ctt_daily_target", '{"dailyGoal":20}');
+    await phone.sync();
+    phone.on(() => phone.engine.unlink());
+    phone.storage.setItem("ctt_piece_style", "neo"); // the others have none, so this one is kept
+    pass(86_400);
+    await laptop.sync();
+    laptop.storage.setItem("ctt_board_theme", "purple");
+    laptop.storage.setItem("ctt_daily_target", '{"dailyGoal":50}');
+    await laptop.sync();
+    pass(86_400);
+    expect((await phone.join(laptop)).plan).toBe("merge");
+    await laptop.sync();
+    const settings = (d: Device) => ["ctt_board_theme", "ctt_daily_target", "ctt_piece_style"].map((k) => d.storage.getItem(k));
+    for (const d of [laptop, phone]) expect(settings(d)).toEqual(["purple", '{"dailyGoal":50}', "neo"]);
+    pass(60);
+    phone.storage.setItem("ctt_board_theme", "green"); // from here on, the later change wins again
+    await phone.sync();
+    await laptop.sync();
+    expect(laptop.storage.getItem("ctt_board_theme")).toBe("green");
+  });
+
   it("does not start sharing before there is a set to share", async () => {
     await expect(new Device().share()).rejects.toMatchObject({ problem: "empty" });
     expect(requests).toEqual([]);
@@ -404,6 +461,62 @@ describe("training on linked devices", () => {
   });
 });
 
+describe("the date a puzzle was first mastered", () => {
+  const dateOf = (d: Device, setId: string, id: string) => d.store.sets.find((s) => s.id === setId)!.puzzles.find((p) => p.id === id)!.masteredAt;
+
+  it("is the same on every device, and stays the first one after a review", async () => {
+    const { laptop, phone } = await pair();
+    const setId = laptop.set.id;
+    const { id, masteredAt } = laptop.set.puzzles[0];
+    pass(3 * 86_400);
+    laptop.attempt(setId, id);
+    await laptop.sync();
+    await phone.sync();
+    const mini = new Device();
+    await mini.join(laptop);
+    await laptop.sync();
+    for (const d of [laptop, phone, mini]) expect(dateOf(d, setId, id)).toBe(masteredAt);
+  });
+
+  it("is the earliest one when two devices mastered it before they synced", async () => {
+    const { laptop, phone } = await pair();
+    for (const [kind, solveTimeMs] of [["speed", FAST], ["calculation", SLOW]] as const) {
+      const set = laptop.store.sets.find((s) => s.kind === kind)!;
+      const id = set.puzzles[20].id;
+      laptop.attempt(set.id, id, { solveTimeMs });
+      const first = Date.now();
+      pass(2 * 86_400);
+      phone.attempt(set.id, id, { solveTimeMs });
+      await phone.sync();
+      await laptop.sync();
+      await phone.sync();
+      for (const d of [laptop, phone]) expect(dateOf(d, set.id, id), kind).toBe(first);
+    }
+  });
+
+  it("does not come back from another device after the time limit took it away", async () => {
+    const { laptop, phone } = await pair();
+    const setId = laptop.set.id;
+    const id = laptop.set.puzzles[20].id;
+    const rule = (value: wp.MasteryRule) => { pass(1); laptop.on(() => wp.setMasteryRule(wp.loadStore(), setId, value)); };
+    rule("anySolve");
+    laptop.attempt(setId, id, { solveTimeMs: SLOW });
+    await laptop.sync();
+    await phone.sync();
+    for (const d of [laptop, phone]) expect(dateOf(d, setId, id)).toBe(Date.now());
+    rule("under10s");
+    laptop.attempt(setId, id, { correct: false });
+    for (const d of [laptop, phone, laptop, phone]) await d.sync();
+    for (const d of [laptop, phone]) expect(dateOf(d, setId, id)).toBeUndefined();
+    const applied = vi.fn();
+    phone.engine.onApplied(applied);
+    requests = [];
+    for (const d of [laptop, phone]) await d.sync();
+    expect(requests).toEqual(["pull", "pull"]); // they agree, so it is quiet
+    expect(applied).not.toHaveBeenCalled();
+  });
+});
+
 describe("a puzzle on the board", () => {
   it("is never disturbed: pulled data waits until the attempt is over", async () => {
     const { laptop, phone } = await pair();
@@ -521,6 +634,96 @@ describe("odd situations", () => {
     const before = phone.storage.getItem("ctt_woodpecker");
     expect(await phone.sync()).toBe("clock");
     expect(phone.storage.getItem("ctt_woodpecker")).toBe(before);
+  });
+
+  it("keeps what was trained after a clock that was hours ahead was corrected", async () => {
+    const { laptop, phone } = await pair();
+    const ids = phone.set.puzzles.slice(10, 40).map((p) => p.id);
+    phone.online = false;
+    await withClock(5 * HOUR, () => {
+      for (const id of ids) phone.attempt(phone.set.id, id, { correct: false });
+      phone.on(() => updateTacticsRating(1700, false));
+      phone.storage.setItem("ctt_board_theme", "green");
+      phone.on(() => phone.engine.tick());
+      phone.storage.setItem("ctt_board_theme", "blue");
+      phone.on(() => phone.engine.tick()); // notes the time of the change
+      phone.storage.setItem("ctt_game_analysis", JSON.stringify({
+        version: 2, platform: "chesscom", username: "tester", analyzedAt: new Date().toISOString(), gameCount: 7,
+        missedTactics: [], strengths: [], weaknesses: [], recommendation: "",
+      }));
+    });
+    phone.online = true;
+    pass(1800);
+    // Some again before the next sync, the others after it.
+    for (const id of ids.slice(0, 15)) phone.attempt(phone.set.id, id);
+    expect(await phone.sync()).toBe("ok");
+    for (const id of ids.slice(15)) phone.attempt(phone.set.id, id);
+    expect(await phone.sync()).toBe("ok");
+    expect([mastered(phone), today(phone)]).toEqual([40, 40]);
+    await laptop.sync();
+    expect([mastered(laptop), today(laptop)]).toEqual([40, 40]);
+    // What the laptop does next is later, and has to win.
+    pass(60);
+    laptop.attempt(laptop.set.id, ids[0], { correct: false });
+    laptop.on(() => updateTacticsRating(2300, true));
+    laptop.storage.setItem("ctt_board_theme", "purple");
+    const rating = laptop.on(() => getTacticsRatingData().tacticsRating);
+    await laptop.sync();
+    await phone.sync();
+    for (const d of [laptop, phone]) {
+      expect(mastered(d)).toBe(39);
+      expect(d.on(() => getTacticsRatingData().tacticsRating)).toBe(rating);
+      expect(d.storage.getItem("ctt_board_theme")).toBe("purple");
+      expect(JSON.parse(d.storage.getItem("ctt_game_analysis")!)).toMatchObject({ gameCount: 7 });
+    }
+  });
+
+  it("stops before sharing anything when the clock goes wrong while the page is open", async () => {
+    const { laptop, phone } = await pair();
+    const id = phone.set.puzzles[30].id;
+    await withClock(5 * HOUR, async () => {
+      phone.attempt(phone.set.id, id, { correct: false });
+      await phone.on(() => phone.engine.sync(false)); // like the timer: straight to the push
+      expect(phone.phase).toBe("clock");
+    });
+    pass(60);
+    laptop.attempt(laptop.set.id, laptop.set.puzzles[31].id);
+    expect(await laptop.sync()).toBe("ok");
+    expect(await phone.sync()).toBe("ok");
+    phone.attempt(phone.set.id, id);
+    await phone.sync();
+    await laptop.sync();
+    for (const d of [laptop, phone]) expect(mastered(d)).toBe(12);
+  });
+
+  it("goes by the order of events when one clock is 9 minutes fast and another 9 minutes slow", async () => {
+    const { laptop, phone } = await pair();
+    const setId = laptop.set.id;
+    const id = laptop.set.puzzles[30].id;
+    for (const correct of [true, false, true]) {
+      pass(20);
+      await withClock(9 * MINUTE, async () => {
+        await laptop.sync();
+        laptop.attempt(setId, id, { correct: !correct });
+        laptop.on(() => updateTacticsRating(1700, false));
+        expect(await laptop.sync()).toBe("ok");
+      });
+      pass(20);
+      const rating = await withClock(-9 * MINUTE, async () => {
+        await phone.sync();
+        phone.attempt(setId, id, { correct });
+        phone.on(() => updateTacticsRating(2300, true));
+        const after = phone.on(() => getTacticsRatingData().tacticsRating);
+        expect(await phone.sync()).toBe("ok");
+        expect(await phone.sync()).toBe("ok");
+        return after;
+      });
+      await withClock(9 * MINUTE, () => laptop.sync());
+      for (const d of [laptop, phone]) {
+        expect(d.set.puzzles.find((p) => p.id === id)!.bestTimeMs).toBe(correct ? FAST : null);
+        expect(d.on(() => getTacticsRatingData().tacticsRating)).toBe(rating);
+      }
+    }
   });
 
   it("dates results from a wrong clock back to now", async () => {

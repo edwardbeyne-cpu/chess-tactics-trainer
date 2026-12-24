@@ -174,7 +174,7 @@ function reconcile(store: WoodpeckerStore): WoodpeckerStore {
     }
     for (const p of set.puzzles) {
       // Counted only because the time limit was off for a while: undo it.
-      if (rule === "under10s" && p.masteredAt === p.lastAttemptAt && (p.bestTimeMs ?? 0) >= MASTERY_MS) {
+      if (rule === "under10s" && masteredWithoutLimit(p)) {
         delete p.masteredAt;
         changed = true;
       }
@@ -303,12 +303,26 @@ export function timeLimitRestartsReviews(set: WoodpeckerSet): boolean {
   );
 }
 
+/** Is the date this was mastered one that only counts while the set has no time limit? */
+export function masteredWithoutLimit(p: WoodpeckerPuzzle): boolean {
+  return p.masteredAt !== undefined && p.masteredAt === p.lastAttemptAt && (p.bestTimeMs ?? 0) >= MASTERY_MS;
+}
+
+/**
+ * The date for something that replaces what was done at `before`. Devices go
+ * by dates to tell which came later, and the clock can say otherwise: it was
+ * wrong and got corrected, or `before` comes from a device whose clock is ahead.
+ */
+function laterThan(before = 0): number {
+  return Math.max(Date.now(), before + 1);
+}
+
 /** Switch a set's mastery rule. Statuses are derived, so this is instant. */
 export function setMasteryRule(store: WoodpeckerStore, setId: string, rule: MasteryRule): void {
   const set = store.sets.find((s) => s.id === setId);
   if (!set) return;
   set.masteryRule = rule;
-  set.ruleAt = Date.now();
+  set.ruleAt = laterThan(set.ruleAt);
   if (set.completedAt && !set.puzzles.every((p) => isMastered(p, rule))) set.completedAt = null;
   // No longer mastered under the stricter rule: practise it now, not on its review day.
   for (const p of set.puzzles) {
@@ -535,10 +549,10 @@ export function recordAttempt(store: WoodpeckerStore, a: AttemptInput): AttemptO
 
   if (a.isRetry) {
     // Straight after seeing it go wrong: useful practice, but proves nothing.
-    p.lastAttemptAt = Date.now();
+    p.lastAttemptAt = laterThan(p.lastAttemptAt);
   } else {
     p.attempts += 1;
-    p.lastAttemptAt = Date.now();
+    p.lastAttemptAt = laterThan(p.lastAttemptAt);
     if (firstAttempt) {
       p.firstTry = clean;
       p.firstTryAt = p.lastAttemptAt;
@@ -842,7 +856,7 @@ export function addOwnGamePuzzles(store: WoodpeckerStore, setId: string): number
     set.puzzles[free[Math.floor(((i + 0.5) * free.length) / count)]] = own[i];
   }
   if (count > 0) {
-    set.layoutAt = Date.now();
+    set.layoutAt = laterThan(set.layoutAt);
     delete set.covered;
     saveStore(store);
   }
@@ -881,7 +895,7 @@ export async function shiftDifficulty(store: WoodpeckerStore, setId: string, del
   set.ratingFloor = floor;
   set.ratingCeiling += moved;
   set.targetRating += moved;
-  set.tunedAt = set.layoutAt = Date.now();
+  set.tunedAt = set.layoutAt = laterThan(Math.max(set.tunedAt ?? 0, set.layoutAt ?? 0));
   delete set.covered;
   saveStore(store);
   return fresh.length;
