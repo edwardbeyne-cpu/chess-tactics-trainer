@@ -35,14 +35,16 @@ lib/analysis-runner.ts one analysis at a time, progress, other-tab and crash han
 lib/game-analysis.ts   checks every move of the last 50 games with Stockfish
 lib/woodpecker.ts      sets, blocks, reviews, difficulty: all training rules live here
 lib/stockfish-client.ts StockfishClient (batch) and LiveEngine (study panel)
+lib/drills.ts          drill types, recommendation, rounds; lib/drill-log.ts keeps every drill attempt
 lib/backup.ts          full backup and restore
 lib/rating-history.ts  Chess.com rating over time, rebuilt from public game archives
 
 /app/training          WoodpeckerTrainer → TacticBoard, StockfishAnalysis (study panel)
+/app/drills            Drills: one tactic at a time, recommended from games and sets
 /app/training-plan     Progress → ImprovementCharts (mastered, puzzle rating, Chess.com rating on one timeline)
 /app/settings          Settings, including links to the extra tools
 ```
-Extra tools (Threat Detection, Drill Tactics, Custom Puzzles, Tools, Dashboard) are off the menu and linked from Settings. `TrainingSession.tsx`, `TrainingPlan.tsx` and `lib/fsrs.ts` belong to the older design; only the extra tools use them.
+Extra tools (Threat Detection, Custom Puzzles, Tools, Dashboard) are off the menu and linked from Settings. `TrainingSession.tsx`, `TrainingPlan.tsx` and `lib/fsrs.ts` belong to the older design; only the extra tools use them.
 
 ## Training rules
 - Mastered: a clean solve (no hint, not a retry) under 10 seconds. Calculation sets: any clean solve.
@@ -50,6 +52,11 @@ Extra tools (Threat Detection, Drill Tactics, Custom Puzzles, Tools, Dashboard) 
 - Opening the study panel before solving counts as a miss: it shows the answer.
 - Set 1 climbs from 250 below the level to 150 above it, in four blocks. Each later set starts 100 to 200 above the last one.
 - Set 1 is built after the game analysis finishes. Missed chances from later analyses replace untried puzzles in the current set.
+
+## Drills
+- Separate from the sets: drill attempts never change a set, a review or the puzzle level. Drills skip puzzles that are in a set, and new sets skip puzzles that were drilled.
+- Only the attempts are stored (`ctt_drills`). Ratings, accuracy and what to repeat are worked out from them.
+- Recommended first: the tactic missed most in the player's games, and the one that goes wrong in the sets more than average.
 
 ## Gotchas
 1. **Never import `@/data/lichess-puzzles` at the top level** of anything Training uses. It is ~3 MB. Use `await import()` inside a function.

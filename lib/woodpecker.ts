@@ -22,6 +22,7 @@
 
 import { Chess } from "chess.js";
 import { loadAnalysis } from "@/lib/analysis-runner";
+import { drilledIds } from "@/lib/drill-log";
 import { getRatings, getUsername, levelFromGames, type GameLevel } from "@/lib/profile";
 import { getTacticsRatingData } from "@/lib/storage";
 
@@ -553,7 +554,7 @@ function shuffle<T>(arr: T[]): T[] {
 }
 
 // Lichess convention: fen is BEFORE the opponent's setup move (moves[0]).
-function applyFirstMove(fen: string, moves: string[]): { fen: string; solution: string[] } | null {
+export function applyFirstMove(fen: string, moves: string[]): { fen: string; solution: string[] } | null {
   if (!moves || moves.length < 2) return null;
   try {
     const chess = new Chess(fen);
@@ -570,7 +571,7 @@ function applyFirstMove(fen: string, moves: string[]): { fen: string; solution: 
 }
 
 function usedIdsAcrossAllSets(store: WoodpeckerStore): Set<string> {
-  const ids = new Set<string>();
+  const ids = drilledIds(); // the first try in a set has to be a real first try
   for (const s of store.sets) for (const p of s.puzzles) ids.add(p.id);
   return ids;
 }
@@ -710,16 +711,19 @@ const RAMP_ABOVE = 150;
 
 const roundTo50 = (n: number) => Math.round(n / 50) * 50;
 
-function anchorRating(store: WoodpeckerStore, kind: SetKind): number {
-  const saved = getTacticsRatingData();
-  const live = saved.tacticsRating || 1200;
-  const prior = setsOfKind(store, kind);
-  const last = prior[prior.length - 1];
-  // Each set is 100 to 200 above the last: always a step up, never a leap.
-  if (last) return Math.min(Math.max(live, last.targetRating + 100), last.targetRating + 200);
+/** The puzzle rating to train at: a little above the game ratings, or higher once the puzzles say so. */
+export function playerLevel(): number {
+  const { tacticsRating, totalPuzzlesRated } = getTacticsRatingData();
   const games = levelFromGames(getRatings())?.level;
-  if (!games) return live;
-  return saved.totalPuzzlesRated >= RATED_ENOUGH ? Math.max(live, games) : games;
+  if (!games) return tacticsRating;
+  return totalPuzzlesRated >= RATED_ENOUGH ? Math.max(tacticsRating, games) : games;
+}
+
+function anchorRating(store: WoodpeckerStore, kind: SetKind): number {
+  const last = setsOfKind(store, kind).at(-1);
+  if (!last) return playerLevel();
+  // Each set is 100 to 200 above the last: always a step up, never a leap.
+  return Math.min(Math.max(getTacticsRatingData().tacticsRating, last.targetRating + 100), last.targetRating + 200);
 }
 
 /** The ratings a set spans. The first speed set climbs from easy to hard; later ones go on from there. */

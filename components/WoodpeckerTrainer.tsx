@@ -3,12 +3,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TacticBoard } from "@/components/TacticBoard";
 import StockfishAnalysis from "@/components/StockfishAnalysis";
+import { seconds, Stopwatch } from "@/components/Stopwatch";
 import { downloadFile, getDailyTargetSettings, recordActivityToday, updateTacticsRating } from "@/lib/storage";
 import { buildFullBackup } from "@/lib/backup";
 import { getAnalysisState, loadAnalysis, startAnalysis, subscribeAnalysis, type AnalysisState } from "@/lib/analysis-runner";
 import { getUsername } from "@/lib/profile";
 import {
-  BLOCK_SIZE, FAST_MS, MASTERY_MS, REVIEW_DAYS,
+  BLOCK_SIZE, REVIEW_DAYS,
   addOwnGamePuzzles, blockCount, blockOf, blockPuzzles, defaultSet, deleteSet, difficultyAdvice, dueReviews, ensureActiveSets,
   generateSet, importOwnPuzzles, isDue, isLearned, keepDifficulty, levelOffer, loadStore, matchLevel, nextUp, practiceLeft, puzzleStatus, recordAttempt,
   savingWorks, setMasteryRule, setRule, setsOfKind, shiftDifficulty, skipPuzzle, solvedToday, summarize, timeLimitRestartsReviews,
@@ -39,7 +40,6 @@ const QUIET: React.CSSProperties = {
   padding: "0.5rem 0.9rem", fontSize: "0.85rem", fontWeight: 600, cursor: "pointer",
 };
 
-const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const themeLabel = (t: string) => t.replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase()).trim();
 const inDays = (n: number) => (n <= 0 ? "today" : n === 1 ? "tomorrow" : `in ${n} days`);
@@ -51,22 +51,6 @@ function setName(set: WoodpeckerSet): string {
 }
 
 // ── Pieces ──────────────────────────────────────────────────────────────────
-
-function Stopwatch({ startedAt, stoppedAt, untimed }: { startedAt: number; stoppedAt: number | null; untimed: boolean }) {
-  const [now, setNow] = useState(startedAt);
-  useEffect(() => {
-    if (stoppedAt !== null) return;
-    const id = setInterval(() => setNow(Date.now()), 100);
-    return () => clearInterval(id);
-  }, [stoppedAt]);
-  const elapsed = Math.max(0, (stoppedAt ?? now) - startedAt);
-  const color = untimed ? "#cbd5e1" : elapsed < MASTERY_MS ? "#4ade80" : elapsed < FAST_MS ? "#93c5fd" : "#fbbf24";
-  return (
-    <span style={{ color, fontSize: "1.15rem", fontWeight: 800, fontVariantNumeric: "tabular-nums", minWidth: "3.6rem", textAlign: "right" }}>
-      {seconds(elapsed)}
-    </span>
-  );
-}
 
 function Bar({ value, max, color = "#4ade80" }: { value: number; max: number; color?: string }) {
   return (
@@ -492,7 +476,6 @@ export default function WoodpeckerTrainer() {
   const otherSet = defaultSet(store, otherKind);
   const otherDue = dueReviews(store, otherKind).length;
   const gridBlock = shownBlock ?? (current && current.setId === set.id ? blockOf(current.index) : openBlock);
-  const advice = set.kind === "own" ? null : difficultyAdvice(set);
   const training = screen === "training";
   const hasNewerSet = setsOfKind(store, set.kind).some((s) => s.setNumber > set.setNumber);
 
@@ -500,6 +483,7 @@ export default function WoodpeckerTrainer() {
   const milestone = set.completedAt && !upNext && !(training && puzzle) ? "set" : opened !== null ? "block" : null;
   // Not while training: that would change the puzzle on the board.
   const offer = training && !milestone ? null : levelOffer(set);
+  const advice = offer || set.kind === "own" ? null : difficultyAdvice(set);
 
   return (
     <div style={{ maxWidth: "1100px", margin: "0 auto", display: "flex", flexDirection: "column", gap: "0.9rem" }}>
@@ -523,6 +507,23 @@ export default function WoodpeckerTrainer() {
             >
               Download backup
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* ── Before starting: the set may be too easy ── */}
+      {offer && (
+        <div style={{ ...CARD, borderColor: "#fbbf24" }}>
+          <div style={{ color: "#fbbf24", fontWeight: 800, marginBottom: "0.3rem" }}>This set is below your level</div>
+          <p style={{ color: "#cbd5e1", margin: "0 0 0.9rem", lineHeight: 1.55 }}>
+            {`Your Chess.com ${offer.from} rating is ${offer.rating}, and these puzzles stop at ${set.ratingCeiling}. `}
+            {`The ${plural(offer.untried, "puzzle")} you haven't tried can go from ${offer.floor} to ${offer.ceiling} instead${set.kind === "speed" ? ", a little harder in each block" : ""}.`}
+          </p>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
+            <button disabled={busy} style={{ ...PRIMARY, padding: "0.65rem 1.1rem", fontSize: "0.95rem" }} onClick={() => void climbToLevel()}>
+              {busy ? "Swapping…" : "Move up to my level"}
+            </button>
+            <button disabled={busy} style={QUIET} onClick={stayBelowLevel}>Keep these</button>
           </div>
         </div>
       )}
@@ -566,22 +567,6 @@ export default function WoodpeckerTrainer() {
               {busy ? "Building…" : `Build ${set.kind === "speed" ? "Set" : "Calculation"} ${set.setNumber + 1}`}
             </button>
           ) : null}
-        </div>
-      )}
-
-      {offer && (
-        <div style={{ ...CARD, borderColor: "#fbbf24" }}>
-          <div style={{ color: "#fbbf24", fontWeight: 800, marginBottom: "0.3rem" }}>This set is below your level</div>
-          <p style={{ color: "#cbd5e1", margin: "0 0 0.9rem", lineHeight: 1.55 }}>
-            {`Your Chess.com ${offer.from} rating is ${offer.rating}, and these puzzles stop at ${set.ratingCeiling}. `}
-            {`The ${plural(offer.untried, "puzzle")} you haven't tried can go from ${offer.floor} to ${offer.ceiling} instead${set.kind === "speed" ? ", a little harder in each block" : ""}.`}
-          </p>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
-            <button disabled={busy} style={{ ...PRIMARY, padding: "0.65rem 1.1rem", fontSize: "0.95rem" }} onClick={() => void climbToLevel()}>
-              {busy ? "Swapping…" : "Move up to my level"}
-            </button>
-            <button disabled={busy} style={QUIET} onClick={stayBelowLevel}>Keep these</button>
-          </div>
         </div>
       )}
 

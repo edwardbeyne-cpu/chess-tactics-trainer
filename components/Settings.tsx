@@ -519,7 +519,6 @@ function BoardAidsSection() {
 
 const EXTRA_TOOLS = [
   { href: "/app/threat-detection", label: "Threat Detection" },
-  { href: "/app/patterns", label: "Drill Tactics" },
   { href: "/app/custom-puzzles", label: "Custom Puzzles" },
   { href: "/app/tools", label: "Calculation and blunder drills" },
   { href: "/app/cct-trainer", label: "CCT Trainer" },
