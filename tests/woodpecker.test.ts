@@ -179,6 +179,20 @@ describe("spaced repetition", () => {
   });
 });
 
+describe("when a puzzle was mastered", () => {
+  it("records the first time and keeps it through a slip", async () => {
+    const { set, attempt } = await newSet();
+    attempt(0);
+    const first = set.puzzles[0].masteredAt;
+    expect(first).toBe(Date.now());
+    passDays(1);
+    attempt(0, { correct: false });
+    attempt(0);
+    expect(set.puzzles[0].masteredAt).toBe(first);
+    expect(set.puzzles[1].masteredAt).toBeUndefined();
+  });
+});
+
 describe("fair scoring", () => {
   it("gives no credit for a retry or a hint", async () => {
     const { set, attempt } = await newSet();

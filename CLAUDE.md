@@ -36,9 +36,10 @@ lib/game-analysis.ts   checks every move of the last 50 games with Stockfish
 lib/woodpecker.ts      sets, blocks, reviews, difficulty: all training rules live here
 lib/stockfish-client.ts StockfishClient (batch) and LiveEngine (study panel)
 lib/backup.ts          full backup and restore
+lib/rating-history.ts  Chess.com rating over time, rebuilt from public game archives
 
 /app/training          WoodpeckerTrainer → TacticBoard, StockfishAnalysis (study panel)
-/app/training-plan     Progress
+/app/training-plan     Progress → ImprovementCharts (mastered, puzzle rating, Chess.com rating on one timeline)
 /app/settings          Settings, including links to the extra tools
 ```
 Extra tools (Threat Detection, Drill Tactics, Custom Puzzles, Tools, Dashboard) are off the menu and linked from Settings. `TrainingSession.tsx`, `TrainingPlan.tsx` and `lib/fsrs.ts` belong to the older design; only the extra tools use them.

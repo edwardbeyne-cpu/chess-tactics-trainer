@@ -57,6 +57,8 @@ export interface WoodpeckerPuzzle {
   /** Was the very first attempt a clean solve? Drives the difficulty hint. */
   firstTry?: boolean;
   firstTryAt?: number;
+  /** When it was mastered for the first time. Kept if it slips later. */
+  masteredAt?: number;
   /** Reviews passed so far: an index into REVIEW_DAYS. */
   reviewStage?: number;
   /** Local midnight of the day the next review is due. */
@@ -140,6 +142,14 @@ function reconcile(store: WoodpeckerStore): WoodpeckerStore {
         for (const p of set.puzzles) if (!isMastered(p, rule)) p.dueAt = dayStart();
       }
       changed = true;
+    }
+    for (const p of set.puzzles) {
+      // Before this was recorded: a mastered puzzle was not served again, so
+      // its last attempt is when it was mastered.
+      if (p.masteredAt === undefined && p.lastAttemptAt > 0 && isMastered(p, rule)) {
+        p.masteredAt = p.lastAttemptAt;
+        changed = true;
+      }
     }
     if (unlockFinishedBlocks(set)) changed = true;
     if (scheduleBacklog(set)) changed = true;
@@ -498,6 +508,7 @@ export function recordAttempt(store: WoodpeckerStore, a: AttemptInput): AttemptO
   const openAfter = unlockedBlocks(set);
 
   const status = puzzleStatus(p, rule);
+  if (status === "mastered") p.masteredAt ??= p.lastAttemptAt;
   const setComplete = set.puzzles.every((q) => isMastered(q, rule));
   if (setComplete && !set.completedAt) set.completedAt = Date.now();
 

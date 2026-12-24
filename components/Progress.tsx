@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import RatingHistoryChart from "@/components/RatingHistoryChart";
+import ImprovementCharts from "@/components/ImprovementCharts";
 import { getAnalysisState, loadAnalysis, startAnalysis, subscribeAnalysis, type AnalysisState } from "@/lib/analysis-runner";
 import type { GamePhase, StoredGameAnalysis } from "@/lib/game-analysis";
 import { getAvatar, getRatings, getUsername, type PlatformRatings } from "@/lib/profile";
@@ -64,9 +64,9 @@ export default function Progress() {
   return (
     <div style={{ maxWidth: "720px", margin: "0 auto", display: "flex", flexDirection: "column", gap: "1rem" }}>
       <Profile snap={snap} />
+      <ImprovementCharts key={snap.username} username={snap.username} store={snap.store} />
       <Training store={snap.store} />
       <Games analysis={snap.analysis} run={run} onAgain={() => void startAnalysis(snap.username)} />
-      <RatingHistoryChart />
     </div>
   );
 }
