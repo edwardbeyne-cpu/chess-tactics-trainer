@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installBrowser, type FakeStorage } from "./browser-stub";
+import { getTacticsRatingData, updateTacticsRating } from "@/lib/storage";
 import * as wp from "@/lib/woodpecker";
 
 let storage: FakeStorage;
@@ -190,6 +191,32 @@ describe("when a puzzle was mastered", () => {
     attempt(0);
     expect(set.puzzles[0].masteredAt).toBe(first);
     expect(set.puzzles[1].masteredAt).toBeUndefined();
+  });
+});
+
+describe("a clock that is set back", () => {
+  it("never dates a change before the one it replaces", async () => {
+    const { store, set: { id }, attempt } = await newSet();
+    const dates = () => {
+      const set = wp.loadStore().sets.find((s) => s.id === id)!;
+      const { updatedAt, tacticsRatingHistory } = getTacticsRatingData();
+      return [set.puzzles[0].lastAttemptAt, set.puzzles[1].lastAttemptAt, set.ruleAt!, set.tunedAt!, set.layoutAt!, updatedAt!, tacticsRatingHistory.at(-1)!.at!];
+    };
+    const real = Date.now();
+    vi.setSystemTime(real + 5 * 3_600_000);
+    attempt(0, { correct: false });
+    attempt(1, { correct: false });
+    wp.setMasteryRule(store, id, "anySolve");
+    await wp.shiftDifficulty(store, id, 100);
+    updateTacticsRating(1700, false);
+    const before = dates();
+    vi.setSystemTime(real);
+    attempt(0);
+    attempt(1, { isRetry: true });
+    wp.setMasteryRule(store, id, "under10s");
+    await wp.shiftDifficulty(store, id, 100);
+    updateTacticsRating(1700, true);
+    dates().forEach((at, i) => expect(at, `date ${i}`).toBeGreaterThan(before[i]));
   });
 });
 

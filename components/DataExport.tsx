@@ -9,6 +9,8 @@ import {
   getPersonalPuzzles,
 } from "@/lib/storage";
 import { buildFullBackup, parseBackup, restoreBackup } from "@/lib/backup";
+import { isLinked } from "@/lib/sync/client";
+import { SYNC_ENABLED } from "@/lib/sync/link";
 
 export default function DataExport() {
   const [csvDownloaded, setCsvDownloaded] = useState(false);
@@ -53,7 +55,8 @@ export default function DataExport() {
       }
       const confirmed = window.confirm(
         `Restore backup from ${backup.exportedAt?.slice(0, 10) ?? "unknown date"}?\n\n` +
-        "This will REPLACE the training data in this browser, then reload the app."
+        "This will REPLACE the training data in this browser, then reload the app." +
+        (isLinked() ? "\n\nThis device also stops syncing, so your other devices keep what they have." : "")
       );
       if (!confirmed) return;
       if (!restoreBackup(backup)) {
@@ -97,7 +100,9 @@ export default function DataExport() {
         💾 Backup &amp; Data Export
       </h2>
       <p style={{ color: "#64748b", fontSize: "0.82rem", marginBottom: "1.25rem" }}>
-        All training data lives in this browser. Take a full backup regularly — everything runs locally, nothing is sent to a server.
+        {SYNC_ENABLED
+          ? "Take a full backup regularly. It contains everything saved in this browser, but not the link to your other devices."
+          : "All training data lives in this browser. Take a full backup regularly — everything runs locally, nothing is sent to a server."}
       </p>
 
       {/* Data summary */}

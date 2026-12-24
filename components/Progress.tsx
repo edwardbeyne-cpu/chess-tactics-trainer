@@ -5,11 +5,14 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import ImprovementCharts from "@/components/ImprovementCharts";
+import SyncLine from "@/components/SyncLine";
 import { getAnalysisState, loadAnalysis, startAnalysis, subscribeAnalysis, type AnalysisState } from "@/lib/analysis-runner";
 import type { GamePhase, StoredGameAnalysis } from "@/lib/game-analysis";
 import { getAvatar, getRatings, getUsername, saveLatestRatings, type PlatformRatings } from "@/lib/profile";
 import { dayNumber, type TimeClass } from "@/lib/rating-history";
 import { getTacticsRatingData, type TacticsRatingData } from "@/lib/storage";
+import { sync } from "@/lib/sync/client";
+import { SYNC_ENABLED } from "@/lib/sync/link";
 import {
   blockCount, blockPuzzles, defaultSet, dueReviews, learnedCount, loadStore, reviewForecast, setsOfKind, summarize,
   unlockedBlocks, type WoodpeckerStore,
@@ -60,7 +63,8 @@ export default function Progress() {
       if (s.phase === "done") refresh();
     });
     window.addEventListener("focus", refresh);
-    return () => { stop(); window.removeEventListener("focus", refresh); };
+    const stopSync = sync.onApplied(refresh);
+    return () => { stop(); stopSync(); window.removeEventListener("focus", refresh); };
   }, [refresh]);
 
   // The charts read the newest games, so they can be ahead of the saved ratings.
@@ -76,6 +80,7 @@ export default function Progress() {
       <ImprovementCharts key={snap.username} username={snap.username} store={snap.store} rating={snap.puzzle} today={snap.today} onLatest={onLatest} />
       <Training store={snap.store} />
       <Games analysis={snap.analysis} run={run} onAgain={() => void startAnalysis(snap.username)} />
+      {SYNC_ENABLED && <SyncLine />}
     </div>
   );
 }

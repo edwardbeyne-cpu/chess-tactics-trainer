@@ -13,6 +13,7 @@ const USERNAME_KEY = "ctt_custom_username";
 const RATINGS_KEY = "ctt_platform_ratings_v2";
 const RATINGS_STAMP = "ctt_platform_ratings_refreshed";
 const AVATAR_KEY = "ctt_profile_avatar";
+const RATING_KEY = "ctt_platform_rating";
 const RATINGS_REFRESH_MS = 24 * 60 * 60 * 1000;
 
 const DEFAULT_LEVEL = 1200;
@@ -110,7 +111,7 @@ function saveRatings(stats: ChessComStats): void {
     main: rapid ? "rapid" : blitz ? "blitz" : "bullet",
   };
   const main = ratings[ratings.main];
-  if (main !== null) localStorage.setItem("ctt_platform_rating", String(main));
+  if (main !== null) localStorage.setItem(RATING_KEY, String(main));
   localStorage.setItem(RATINGS_KEY, JSON.stringify(ratings));
   localStorage.setItem(RATINGS_STAMP, String(Date.now()));
 }
@@ -120,6 +121,36 @@ export function saveLatestRatings(latest: Partial<Record<"rapid" | "blitz" | "bu
   const saved = getRatings();
   if (!saved) return;
   try { localStorage.setItem(RATINGS_KEY, JSON.stringify({ ...saved, ...latest })); } catch { /* quota */ }
+}
+
+/** What the app expects to find once it knows the player. Keeps an existing level and goal. */
+function savePlayer(username: string, level: number): void {
+  localStorage.setItem(USERNAME_KEY, username);
+  localStorage.setItem("ctt_custom_platform", "chesscom");
+  localStorage.setItem("ctt_calibration_rating", String(level));
+  localStorage.setItem("ctt_calibration_complete", "true");
+  localStorage.setItem("ctt_sub_tier", "2");
+  localStorage.setItem("subscription_status", "active");
+  if (!localStorage.getItem("ctt_tactics_rating")) {
+    localStorage.setItem("ctt_tactics_rating", JSON.stringify({
+      tacticsRating: level,
+      tacticsRatingStart: level,
+      tacticsRatingHistory: [],
+      totalPuzzlesRated: 0,
+      lastMilestoneAt: level,
+    }));
+  }
+  if (!localStorage.getItem("ctt_daily_target")) {
+    localStorage.setItem("ctt_daily_target", JSON.stringify({ dailyGoal: DEFAULT_DAILY_GOAL }));
+  }
+}
+
+/** Set up a player who arrived with the data of a linked device, without asking Chess.com. */
+export function adoptPlayer(username: string, level: number): void {
+  if (getUsername()?.toLowerCase() === username.toLowerCase()) return;
+  // Fetched again for the right player by refreshProfile.
+  for (const key of [AVATAR_KEY, RATINGS_KEY, RATINGS_STAMP, RATING_KEY]) localStorage.removeItem(key);
+  savePlayer(username, level);
 }
 
 /** First-time setup. Nothing is saved unless Chess.com confirms the player. */
@@ -141,26 +172,9 @@ export async function connectProfile(input: string): Promise<ConnectResult> {
 
   const level = estimateLevel(stats === "missing" ? null : stats);
   try {
-    localStorage.setItem(USERNAME_KEY, username);
-    localStorage.setItem("ctt_custom_platform", "chesscom");
+    savePlayer(username, level);
     if (player.avatar) localStorage.setItem(AVATAR_KEY, player.avatar);
     else localStorage.removeItem(AVATAR_KEY);
-    localStorage.setItem("ctt_calibration_rating", String(level));
-    localStorage.setItem("ctt_calibration_complete", "true");
-    localStorage.setItem("ctt_sub_tier", "2");
-    localStorage.setItem("subscription_status", "active");
-    if (!localStorage.getItem("ctt_tactics_rating")) {
-      localStorage.setItem("ctt_tactics_rating", JSON.stringify({
-        tacticsRating: level,
-        tacticsRatingStart: level,
-        tacticsRatingHistory: [],
-        totalPuzzlesRated: 0,
-        lastMilestoneAt: level,
-      }));
-    }
-    if (!localStorage.getItem("ctt_daily_target")) {
-      localStorage.setItem("ctt_daily_target", JSON.stringify({ dailyGoal: DEFAULT_DAILY_GOAL }));
-    }
     if (stats !== "missing") saveRatings(stats);
   } catch {
     return { ok: false, error: "This browser is blocking saved data, so progress couldn't be kept." };

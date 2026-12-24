@@ -63,7 +63,16 @@ export interface WoodpeckerPuzzle {
   reviewStage?: number;
   /** Local midnight of the day the next review is due. */
   dueAt?: number | null;
+  /** When a change of the mastery rule last reset this puzzle's reviews. */
+  editedAt?: number;
   meta?: PuzzleMeta;
+}
+
+/** An untried puzzle hidden by one the player solved on another device. */
+export interface CoveredPuzzle {
+  at: number;
+  /** null when the set had no untried place left and grew by one instead. */
+  puzzle: WoodpeckerPuzzle | null;
 }
 
 export interface WoodpeckerSet {
@@ -83,6 +92,12 @@ export interface WoodpeckerSet {
   unlockedBlocks?: number;
   /** When the difficulty was last changed; earlier results no longer apply. */
   tunedAt?: number;
+  /** When untried puzzles were last swapped, for any reason. */
+  layoutAt?: number;
+  /** When the mastery rule was last changed. */
+  ruleAt?: number;
+  /** Only after linking devices: see arrange() in lib/sync/merge.ts. */
+  covered?: CoveredPuzzle[];
   /** Display name for imported sets. */
   label?: string;
 }
@@ -90,7 +105,21 @@ export interface WoodpeckerSet {
 export interface WoodpeckerStore {
   version: 1;
   sets: WoodpeckerSet[];
+  /** Puzzles solved per day, on all linked devices together. */
   solvedByDay: Record<string, number>;
+  /** Sets the player removed, so a linked device does not bring them back. */
+  deletedSets?: Record<string, number>;
+  /** Only on a device that was linked to others: see lib/sync/local.ts. */
+  shared?: SharedInfo;
+}
+
+export interface SharedInfo {
+  /** This device's name in the shared data. */
+  device: string;
+  /** Which generation of the shared data the sets belong to. */
+  epoch: { at: number; id: string };
+  /** The part of solvedByDay that was solved on other devices, by device. */
+  solvedElsewhere: Record<string, Record<string, number>>;
 }
 
 export const SPEED_SET_SIZE = 200;
@@ -145,7 +174,7 @@ function reconcile(store: WoodpeckerStore): WoodpeckerStore {
     }
     for (const p of set.puzzles) {
       // Counted only because the time limit was off for a while: undo it.
-      if (rule === "under10s" && p.masteredAt === p.lastAttemptAt && (p.bestTimeMs ?? 0) >= MASTERY_MS) {
+      if (rule === "under10s" && masteredWithoutLimit(p)) {
         delete p.masteredAt;
         changed = true;
       }
@@ -159,8 +188,29 @@ function reconcile(store: WoodpeckerStore): WoodpeckerStore {
     if (unlockFinishedBlocks(set)) changed = true;
     if (scheduleBacklog(set)) changed = true;
   }
+  if (separateNumbers(store.sets)) changed = true;
   if (changed) saveStore(store);
   return store;
+}
+
+/**
+ * Two linked devices can each build the next set while offline. Both are kept,
+ * and the later one takes the next number so they can be told apart.
+ */
+function separateNumbers(sets: WoodpeckerSet[]): boolean {
+  let changed = false;
+  for (const kind of ["speed", "calculation"] as const) {
+    let last = 0;
+    const inOrder = sets.filter((s) => s.kind === kind).sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+    for (const set of inOrder) {
+      if (set.setNumber <= last) {
+        set.setNumber = last + 1;
+        changed = true;
+      }
+      last = set.setNumber;
+    }
+  }
+  return changed;
 }
 
 /** Mastered puzzles with no review date yet get one, spread over several days. */
@@ -196,11 +246,11 @@ export function saveStore(store: WoodpeckerStore): boolean {
 }
 
 /**
- * Pick up what another tab saved while we were busy. When saving is failing,
- * the copy in memory is the newer one and must be kept.
+ * Pick up what another tab or device saved while we were busy. When saving is
+ * failing, the copy in memory is the newer one and must be kept.
  */
 function syncFromSaved(store: WoodpeckerStore): void {
-  if (lastSaveWorked) store.sets = loadStore().sets;
+  if (lastSaveWorked) Object.assign(store, loadStore());
 }
 
 /** Local midnight, `offsetDays` from today. Date maths keeps DST changes right. */
@@ -221,6 +271,12 @@ export function solvedToday(store: WoodpeckerStore): number {
 }
 
 // ── Status ──────────────────────────────────────────────────────────────────
+
+export function setName(set: WoodpeckerSet): string {
+  if (set.kind === "speed") return `Set ${set.setNumber}`;
+  if (set.kind === "calculation") return `Calculation ${set.setNumber}`;
+  return set.label ?? `My games ${set.setNumber}`;
+}
 
 /** A set's mastery rule, defaulting by kind for sets stored before the field. */
 export function setRule(set: WoodpeckerSet): MasteryRule {
@@ -247,15 +303,33 @@ export function timeLimitRestartsReviews(set: WoodpeckerSet): boolean {
   );
 }
 
+/** Is the date this was mastered one that only counts while the set has no time limit? */
+export function masteredWithoutLimit(p: WoodpeckerPuzzle): boolean {
+  return p.masteredAt !== undefined && p.masteredAt === p.lastAttemptAt && (p.bestTimeMs ?? 0) >= MASTERY_MS;
+}
+
+/**
+ * The date for something that replaces what was done at `before`. Devices go
+ * by dates to tell which came later, and the clock can say otherwise: it was
+ * wrong and got corrected, or `before` comes from a device whose clock is ahead.
+ */
+function laterThan(before = 0): number {
+  return Math.max(Date.now(), before + 1);
+}
+
 /** Switch a set's mastery rule. Statuses are derived, so this is instant. */
 export function setMasteryRule(store: WoodpeckerStore, setId: string, rule: MasteryRule): void {
   const set = store.sets.find((s) => s.id === setId);
   if (!set) return;
   set.masteryRule = rule;
+  set.ruleAt = laterThan(set.ruleAt);
   if (set.completedAt && !set.puzzles.every((p) => isMastered(p, rule))) set.completedAt = null;
   // No longer mastered under the stricter rule: practise it now, not on its review day.
   for (const p of set.puzzles) {
-    if (!isMastered(p, rule)) { p.dueAt = null; p.reviewStage = 0; }
+    if (isMastered(p, rule) || (p.dueAt == null && !p.reviewStage)) continue;
+    p.dueAt = null;
+    p.reviewStage = 0;
+    p.editedAt = set.ruleAt;
   }
   unlockFinishedBlocks(set);
   scheduleBacklog(set);
@@ -475,10 +549,10 @@ export function recordAttempt(store: WoodpeckerStore, a: AttemptInput): AttemptO
 
   if (a.isRetry) {
     // Straight after seeing it go wrong: useful practice, but proves nothing.
-    p.lastAttemptAt = Date.now();
+    p.lastAttemptAt = laterThan(p.lastAttemptAt);
   } else {
     p.attempts += 1;
-    p.lastAttemptAt = Date.now();
+    p.lastAttemptAt = laterThan(p.lastAttemptAt);
     if (firstAttempt) {
       p.firstTry = clean;
       p.firstTryAt = p.lastAttemptAt;
@@ -781,7 +855,11 @@ export function addOwnGamePuzzles(store: WoodpeckerStore, setId: string): number
   for (let i = 0; i < count; i++) {
     set.puzzles[free[Math.floor(((i + 0.5) * free.length) / count)]] = own[i];
   }
-  if (count > 0) saveStore(store);
+  if (count > 0) {
+    set.layoutAt = laterThan(set.layoutAt);
+    delete set.covered;
+    saveStore(store);
+  }
   return count;
 }
 
@@ -817,7 +895,8 @@ export async function shiftDifficulty(store: WoodpeckerStore, setId: string, del
   set.ratingFloor = floor;
   set.ratingCeiling += moved;
   set.targetRating += moved;
-  set.tunedAt = Date.now();
+  set.tunedAt = set.layoutAt = laterThan(Math.max(set.tunedAt ?? 0, set.layoutAt ?? 0));
+  delete set.covered;
   saveStore(store);
   return fresh.length;
 }
@@ -1007,5 +1086,8 @@ export function importOwnPuzzles(
 
 export function deleteSet(store: WoodpeckerStore, setId: string): void {
   const i = store.sets.findIndex((s) => s.id === setId);
-  if (i >= 0) { store.sets.splice(i, 1); saveStore(store); }
+  if (i < 0) return;
+  store.sets.splice(i, 1);
+  store.deletedSets = { ...store.deletedSets, [setId]: Date.now() };
+  saveStore(store);
 }

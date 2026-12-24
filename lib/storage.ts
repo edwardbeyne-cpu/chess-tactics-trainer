@@ -1151,6 +1151,8 @@ export async function fetchAndSavePlatformRatings(): Promise<void> {
 export interface TacticsRatingEntry {
   date: string;   // ISO date string YYYY-MM-DD
   rating: number;
+  /** Exact time, so linked devices agree on the last rating of a day. */
+  at?: number;
 }
 
 export interface TacticsRatingData {
@@ -1159,6 +1161,7 @@ export interface TacticsRatingData {
   tacticsRatingHistory: TacticsRatingEntry[];
   totalPuzzlesRated: number;     // used for K-factor calc (<30 = new user)
   lastMilestoneAt: number;       // last 50-pt milestone rating
+  updatedAt?: number;            // when the rating last changed
 }
 
 function defaultTacticsRating(): TacticsRatingData {
@@ -1232,7 +1235,10 @@ export function updateTacticsRating(puzzleRating: number, won: boolean): EloUpda
   const two = (n: number) => String(n).padStart(2, "0");
   const today = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
   const histFiltered = data.tacticsRatingHistory.filter((h) => h.date < today);
-  histFiltered.push({ date: today, rating: newRating });
+  // Linked devices keep the latest rating, so it is never dated before the one
+  // it replaces, even if that came from a clock that is ahead of this one.
+  const updatedAt = Math.max(now.getTime(), (data.updatedAt ?? 0) + 1);
+  histFiltered.push({ date: today, rating: newRating, at: updatedAt });
   // Keep last 365 days
   const trimmedHistory = histFiltered.slice(-365);
 
@@ -1251,6 +1257,7 @@ export function updateTacticsRating(puzzleRating: number, won: boolean): EloUpda
     tacticsRatingHistory: trimmedHistory,
     totalPuzzlesRated: data.totalPuzzlesRated + 1,
     lastMilestoneAt: milestoneHit !== null ? newRating : data.lastMilestoneAt,
+    updatedAt,
   };
 
   saveTacticsRatingData(updated);

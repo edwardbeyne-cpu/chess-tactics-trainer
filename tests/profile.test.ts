@@ -47,6 +47,16 @@ describe("backup", () => {
     expect(parseBackup(buildFullBackup({ ctt_woodpecker: "new" }))!.keys.ctt_woodpecker).toBe("new");
   });
 
+  it("leaves the private link out of the file, and unlinks the device when a backup is restored", () => {
+    storage.setItem("ctt_a", "1");
+    storage.setItem("ctt_sync_link", "secret");
+    const text = buildFullBackup();
+    expect(text).not.toContain("secret");
+    expect(restoreBackup(parseBackup(text)!)).toBe(true);
+    expect(storage.getItem("ctt_a")).toBe("1");
+    expect(storage.getItem("ctt_sync_link")).toBeNull();
+  });
+
   it("rejects other files", () => {
     expect(parseBackup("nope")).toBeNull();
     expect(parseBackup('{"format":"something-else","keys":{}}')).toBeNull();
@@ -62,11 +72,13 @@ describe("backup", () => {
 
   it("puts everything back if the backup does not fit", () => {
     storage.setItem("ctt_a", "mine");
+    storage.setItem("ctt_sync_link", "still linked");
     const original = storage.setItem.bind(storage);
     storage.setItem = (k, v) => { if (k === "ctt_huge") throw new Error("QuotaExceededError"); original(k, v); };
     const tooBig = parseBackup(JSON.stringify({ format: "ctt-full-backup", version: 1, exportedAt: "", keys: { ctt_a: "theirs", ctt_huge: "x" } }))!;
     expect(restoreBackup(tooBig)).toBe(false);
     expect(storage.getItem("ctt_a")).toBe("mine");
+    expect(storage.getItem("ctt_sync_link")).toBe("still linked");
   });
 });
 

@@ -7,11 +7,14 @@ import { downloadFile, getDailyTargetSettings, recordActivityToday, updateTactic
 import { buildFullBackup } from "@/lib/backup";
 import { getAnalysisState, loadAnalysis, startAnalysis, subscribeAnalysis, type AnalysisState } from "@/lib/analysis-runner";
 import { getUsername } from "@/lib/profile";
+import { isLinked, isUpToDate, sync, useSyncStatus } from "@/lib/sync/client";
+import { hasSafetyCopies } from "@/lib/sync/local";
+import { putBack } from "@/lib/sync/merge";
 import {
   BLOCK_SIZE, FAST_MS, MASTERY_MS, REVIEW_DAYS,
-  addOwnGamePuzzles, blockCount, blockOf, blockPuzzles, defaultSet, deleteSet, difficultyAdvice, dueReviews, ensureActiveSets,
+  activeSet, addOwnGamePuzzles, blockCount, blockOf, blockPuzzles, defaultSet, deleteSet, difficultyAdvice, dueReviews, ensureActiveSets,
   generateSet, importOwnPuzzles, isDue, isLearned, loadStore, nextUp, practiceLeft, puzzleStatus, recordAttempt,
-  savingWorks, setMasteryRule, setRule, setsOfKind, shiftDifficulty, skipPuzzle, solvedToday, summarize, timeLimitRestartsReviews,
+  savingWorks, setMasteryRule, setName, setRule, setsOfKind, shiftDifficulty, skipPuzzle, solvedToday, summarize, timeLimitRestartsReviews,
   unlockedBlocks,
   type AttemptOutcome, type MasteryRule, type NextUp, type PuzzleStatus, type SetKind, type WoodpeckerPuzzle,
   type WoodpeckerSet, type WoodpeckerStore,
@@ -43,12 +46,6 @@ const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const themeLabel = (t: string) => t.replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase()).trim();
 const inDays = (n: number) => (n <= 0 ? "today" : n === 1 ? "tomorrow" : `in ${n} days`);
-
-function setName(set: WoodpeckerSet): string {
-  if (set.kind === "speed") return `Set ${set.setNumber}`;
-  if (set.kind === "calculation") return `Calculation ${set.setNumber}`;
-  return set.label ?? `My games ${set.setNumber}`;
-}
 
 // ── Pieces ──────────────────────────────────────────────────────────────────
 
@@ -214,9 +211,11 @@ export default function WoodpeckerTrainer() {
   const [dailyGoal, setDailyGoal] = useState(20);
 
   const scoredRef = useRef(false); // the first result counts, the rest is practice
+  const solvingRef = useRef(false); // the clock is running: nothing may move under the player
   const advanceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const skipAnalysisRef = useRef<() => void>(() => {});
+  const refreshRef = useRef<() => void>(() => {});
 
   // ── Boot ──
   useEffect(() => {
@@ -224,7 +223,13 @@ export default function WoodpeckerTrainer() {
     const unsubscribe = subscribeAnalysis(setAnalysis);
 
     (async () => {
-      const s = loadStore();
+      let s = loadStore();
+      if (setsOfKind(s, "speed").length === 0 && isLinked()) {
+        // The sets exist on another device. Fetch them rather than build new ones.
+        await sync.sync();
+        if (cancelled) return;
+        s = loadStore();
+      }
       if (setsOfKind(s, "speed").length === 0) {
         const username = getUsername();
         if (username && !loadAnalysis(username)) {
@@ -244,12 +249,14 @@ export default function WoodpeckerTrainer() {
       setScreen("start");
     })();
 
-    // Another tab saved progress: show it here too.
-    const onStorage = (e: StorageEvent) => { if (e.key === "ctt_woodpecker" && e.newValue && savingWorks()) setStore(loadStore()); };
+    // Another tab or a linked device saved progress: show it here too.
+    const onStorage = (e: StorageEvent) => { if (e.key === "ctt_woodpecker" && e.newValue) refreshRef.current(); };
     window.addEventListener("storage", onStorage);
+    const stopSync = sync.onApplied(() => refreshRef.current());
     return () => {
       cancelled = true;
       unsubscribe();
+      stopSync();
       window.removeEventListener("storage", onStorage);
       if (advanceTimer.current) clearTimeout(advanceTimer.current);
     };
@@ -263,6 +270,7 @@ export default function WoodpeckerTrainer() {
   const show = useCallback((next: NextUp) => {
     if (advanceTimer.current) clearTimeout(advanceTimer.current);
     scoredRef.current = false;
+    solvingRef.current = next !== null;
     setCurrent(next);
     setServe((n) => n + 1);
     setStartedAt(Date.now());
@@ -283,10 +291,31 @@ export default function WoodpeckerTrainer() {
     [store]
   );
 
+  const selectSet = useCallback((id: string) => {
+    solvingRef.current = false;
+    setSelectedId(id);
+    setCurrent(null);
+    setShownBlock(null);
+    setOpened(null);
+    setNotice(null);
+    setScreen("start");
+  }, []);
+
+  /** The set on screen is gone: another device's progress replaced this one's, or it was removed there. */
+  const leaveMissingSet = useCallback((s: WoodpeckerStore) => {
+    const next = defaultSet(s, "speed") ?? s.sets[0];
+    if (!next) return;
+    selectSet(next.id);
+    setNotice(hasSafetyCopies()
+      ? "The progress here was replaced from another device. Settings has a copy of it."
+      : "That set was removed on another device.");
+  }, [selectSet]);
+
   const serveNext = useCallback((s: WoodpeckerStore, setId: string | null) => {
     const active = s.sets.find((x) => x.id === setId);
     if (active) show(nextUp(s, active));
-  }, [show]);
+    else leaveMissingSet(s);
+  }, [show, leaveMissingSet]);
 
   const advance = useCallback(() => {
     const s = latest();
@@ -295,6 +324,29 @@ export default function WoodpeckerTrainer() {
   }, [latest, serveNext, selectedId]);
   const advanceRef = useRef(advance);
   useEffect(() => { advanceRef.current = advance; }, [advance]);
+
+  /**
+   * Show what another tab or device saved. During an attempt nothing changes
+   * on screen: recording the result reads the saved copy anyway.
+   */
+  const refresh = useCallback(() => {
+    if (!store || solvingRef.current || !savingWorks()) return;
+    const s = loadStore();
+    setDailyGoal(getDailyTargetSettings().dailyGoal);
+    if (current && puzzle) {
+      // The puzzle on the board may have another place in the set by now.
+      const index = s.sets.find((x) => x.id === current.setId)?.puzzles.findIndex((p) => p.id === puzzle.id) ?? -1;
+      if (index < 0) return; // stays until the player moves on
+      if (index !== current.index) setCurrent({ ...current, index });
+    }
+    setStore(s);
+    if (!s.sets.some((x) => x.id === selectedId)) leaveMissingSet(s);
+  }, [store, current, puzzle, selectedId, leaveMissingSet]);
+  useEffect(() => { refreshRef.current = refresh; }, [refresh]);
+
+  // Data from other devices is not even saved here while the clock is running.
+  const solving = screen === "training" && puzzle !== null && stoppedAt === null;
+  useEffect(() => (solving ? sync.hold() : undefined), [solving]);
 
   const handleResult = useCallback((correct: boolean, opts?: { usedHint?: boolean; played?: string[] }) => {
     if (!current || !puzzle || !puzzleSet) return;
@@ -305,11 +357,16 @@ export default function WoodpeckerTrainer() {
     setStoppedAt(Date.now());
     if (opts?.played) setTried(opts.played);
 
+    solvingRef.current = false;
     const s = latest();
-    const at = s.sets.find((x) => x.id === current.setId)?.puzzles.findIndex((p) => p.id === puzzle.id) ?? -1;
-    if (at < 0) return; // replaced from another tab
-    const outcome = recordAttempt(s, { setId: current.setId, index: at, correct, usedHint, isRetry, solveTimeMs: ms });
+    const saved = s.sets.find((x) => x.id === current.setId);
+    if (!saved) return; // the whole set was removed or replaced elsewhere
+    // Swapped out from another tab or device in the meantime: the attempt still counts.
+    if (!saved.puzzles.some((p) => p.id === puzzle.id)) putBack(saved, puzzle);
+    const index = saved.puzzles.findIndex((p) => p.id === puzzle.id);
+    const outcome = recordAttempt(s, { setId: saved.id, index, correct, usedHint, isRetry, solveTimeMs: ms });
     setStore(s);
+    if (index !== current.index) setCurrent({ ...current, index });
     if (!outcome) return;
     setMessage(describe(outcome, { correct, usedHint, isRetry, ms }));
 
@@ -333,6 +390,7 @@ export default function WoodpeckerTrainer() {
 
   const handleRetry = useCallback(() => {
     if (advanceTimer.current) clearTimeout(advanceTimer.current);
+    solvingRef.current = true;
     setStartedAt(Date.now());
     setStoppedAt(null);
     setMessage(null);
@@ -348,34 +406,28 @@ export default function WoodpeckerTrainer() {
   const closeStudy = useCallback(() => setStudying(false), []);
 
   const skip = useCallback(() => {
-    if (!current) return;
+    if (!current || !puzzle) return;
     if (scoredRef.current) { advance(); return; }
     // A click meant for "Next" that lands just after the board moved on.
     if (Date.now() - startedAt < 500) return;
     const s = latest();
-    skipPuzzle(s, current.setId, current.index);
+    const index = s.sets.find((x) => x.id === current.setId)?.puzzles.findIndex((p) => p.id === puzzle.id) ?? -1;
+    if (index >= 0) skipPuzzle(s, current.setId, index);
     setStore(s);
     serveNext(s, selectedId);
-  }, [current, startedAt, latest, advance, serveNext, selectedId]);
+  }, [current, puzzle, startedAt, latest, advance, serveNext, selectedId]);
 
   // ── Set actions ──
-  const selectSet = useCallback((id: string) => {
-    setSelectedId(id);
-    setCurrent(null);
-    setShownBlock(null);
-    setOpened(null);
-    setNotice(null);
-    setScreen("start");
-  }, []);
-
   const startNextSet = useCallback(async (kind: SetKind) => {
     setBusy(true);
+    if (isLinked()) await sync.sync(); // another device may have built it already
     const s = latest();
-    const made = await generateSet(s, kind);
+    const live = activeSet(s, kind);
+    const made = live && live.setNumber > (set?.setNumber ?? 0) ? live : await generateSet(s, kind);
     setStore({ ...s });
     setBusy(false);
     selectSet(made.id);
-  }, [latest, selectSet]);
+  }, [latest, selectSet, set?.setNumber]);
 
   const changeDifficulty = useCallback(async (delta: number) => {
     if (!set) return;
@@ -440,8 +492,10 @@ export default function WoodpeckerTrainer() {
   // A finished check of the games feeds the current set, but only between
   // sessions: puzzles never change while one is being solved.
   const betweenSessions = screen === "start";
+  const { phase: syncPhase } = useSyncStatus();
   useEffect(() => {
-    if (!betweenSessions) return;
+    // From an outdated set it would swap puzzles that were tried elsewhere.
+    if (!betweenSessions || !isUpToDate()) return;
     const s = latest();
     const live = defaultSet(s, "speed");
     const added = live ? addOwnGamePuzzles(s, live.id) : 0;
@@ -449,7 +503,7 @@ export default function WoodpeckerTrainer() {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setStore(s);
     setNotice(`Added ${plural(added, "missed chance")} from your latest games.`);
-  }, [betweenSessions, analysis.phase, latest]);
+  }, [betweenSessions, analysis.phase, latest, syncPhase]);
 
   // ── Render ──
   if (screen === "preparing" || screen === "building") {
