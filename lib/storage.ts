@@ -1225,8 +1225,13 @@ export function updateTacticsRating(puzzleRating: number, won: boolean): EloUpda
   const newRating = Math.max(100, data.tacticsRating + delta); // floor at 100
 
   // Append to history (one entry per day — replace today's if exists)
-  const today = getTodayKey();
-  const histFiltered = data.tacticsRatingHistory.filter((h) => h.date !== today);
+  // Local calendar date, so an evening session belongs to the day it happened.
+  // Older versions used the UTC date and could file one under tomorrow: `<`
+  // replaces such an entry instead of leaving it stuck at the end.
+  const now = new Date();
+  const two = (n: number) => String(n).padStart(2, "0");
+  const today = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+  const histFiltered = data.tacticsRatingHistory.filter((h) => h.date < today);
   histFiltered.push({ date: today, rating: newRating });
   // Keep last 365 days
   const trimmedHistory = histFiltered.slice(-365);

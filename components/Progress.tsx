@@ -7,8 +7,9 @@ import Link from "next/link";
 import ImprovementCharts from "@/components/ImprovementCharts";
 import { getAnalysisState, loadAnalysis, startAnalysis, subscribeAnalysis, type AnalysisState } from "@/lib/analysis-runner";
 import type { GamePhase, StoredGameAnalysis } from "@/lib/game-analysis";
-import { getAvatar, getRatings, getUsername, type PlatformRatings } from "@/lib/profile";
-import { getTacticsRatingData } from "@/lib/storage";
+import { getAvatar, getRatings, getUsername, saveLatestRatings, type PlatformRatings } from "@/lib/profile";
+import { dayNumber, type TimeClass } from "@/lib/rating-history";
+import { getTacticsRatingData, type TacticsRatingData } from "@/lib/storage";
 import {
   blockCount, blockPuzzles, defaultSet, dueReviews, learnedCount, loadStore, reviewForecast, setsOfKind, summarize,
   unlockedBlocks, type WoodpeckerStore,
@@ -25,7 +26,8 @@ interface Snapshot {
   username: string;
   avatar: string | null;
   ratings: PlatformRatings | null;
-  puzzleLevel: number;
+  puzzle: TacticsRatingData;
+  today: number;
   store: WoodpeckerStore;
   analysis: StoredGameAnalysis | null;
 }
@@ -36,7 +38,8 @@ function takeSnapshot(): Snapshot {
     username,
     avatar: getAvatar(),
     ratings: getRatings(),
-    puzzleLevel: getTacticsRatingData().tacticsRating,
+    puzzle: getTacticsRatingData(),
+    today: dayNumber(Date.now()),
     store: loadStore(),
     analysis: loadAnalysis(username),
   };
@@ -60,11 +63,17 @@ export default function Progress() {
     return () => { stop(); window.removeEventListener("focus", refresh); };
   }, [refresh]);
 
+  // The charts read the newest games, so they can be ahead of the saved ratings.
+  const onLatest = useCallback((latest: Partial<Record<TimeClass, number>>) => {
+    saveLatestRatings(latest);
+    refresh();
+  }, [refresh]);
+
   if (!snap) return null;
   return (
     <div style={{ maxWidth: "720px", margin: "0 auto", display: "flex", flexDirection: "column", gap: "1rem" }}>
       <Profile snap={snap} />
-      <ImprovementCharts key={snap.username} username={snap.username} store={snap.store} />
+      <ImprovementCharts key={snap.username} username={snap.username} store={snap.store} rating={snap.puzzle} today={snap.today} onLatest={onLatest} />
       <Training store={snap.store} />
       <Games analysis={snap.analysis} run={run} onAgain={() => void startAnalysis(snap.username)} />
     </div>
@@ -73,7 +82,7 @@ export default function Progress() {
 
 function Profile({ snap }: { snap: Snapshot }) {
   const facts: Array<[string, number | null]> = [
-    ["Puzzle level", snap.puzzleLevel],
+    ["Puzzle level", snap.puzzle.tacticsRating],
     ["Rapid", snap.ratings?.rapid ?? null],
     ["Blitz", snap.ratings?.blitz ?? null],
     ["Bullet", snap.ratings?.bullet ?? null],

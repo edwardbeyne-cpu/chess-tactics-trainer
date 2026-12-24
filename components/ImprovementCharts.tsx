@@ -10,7 +10,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { getTacticsRatingData } from "@/lib/storage";
+import type { TacticsRatingData } from "@/lib/storage";
 import {
   TIME_CLASSES, dayFromIso, dayNumber, formatDay, monthOfDay, savedRatingHistory, updateRatingHistory,
   type DayPoint, type RatingHistory, type TimeClass,
@@ -122,9 +122,9 @@ function Panel({ spec, from, to, width, hover, started }: {
   }
   const { lo, hi, ticks } = niceScale(line.map((p) => p[1]), spec.minSpan, spec.area);
   const y = (v: number) => PAD.top + (1 - (v - lo) / (hi - lo)) * plotH;
-  // Totals jump on the day itself; ratings run from day to day.
-  const path = line.map(([d, v], i) =>
-    i === 0 ? `M${x(d)},${y(v)}` : spec.area ? `H${x(d)}V${y(v)}` : `L${x(d)},${y(v)}`).join("");
+  // Steps, not slopes: a rating stays put until the next game, and the line
+  // then always passes through the value shown when pointing at a day.
+  const path = line.map(([d, v], i) => (i === 0 ? `M${x(d)},${y(v)}` : `H${x(d)}V${y(v)}`)).join("");
   const end = line.at(-1)!;
   const at = hover === null ? null : valueAt(line, hover);
 
@@ -170,18 +170,26 @@ function Tile({ label, value, delta, since }: { label: string; value: number | n
 
 const EMPTY: RatingHistory = { points: { rapid: [], blitz: [], bullet: [] }, complete: false };
 
-export default function ImprovementCharts({ username, store }: { username: string; store: WoodpeckerStore }) {
+export default function ImprovementCharts({ username, store, rating, today, onLatest }: {
+  username: string;
+  store: WoodpeckerStore;
+  rating: TacticsRatingData;
+  /** Day number, from the same moment as the data. */
+  today: number;
+  /** Called with the newest Chess.com ratings once the download is complete. */
+  onLatest: (latest: Partial<Record<TimeClass, number>>) => void;
+}) {
   const [range, setRange] = useState<Range>("training");
   const [picked, setPicked] = useState<TimeClass | null>(null);
   const [history, setHistory] = useState<RatingHistory>(EMPTY);
   const [loading, setLoading] = useState(true);
   const [hover, setHover] = useState<number | null>(null);
   const [width, setWidth] = useState(0);
+  const [attempt, setAttempt] = useState(0);
+  const [spoken, setSpoken] = useState("");
   const boxRef = useRef<HTMLDivElement>(null);
-  const [today] = useState(() => dayNumber(Date.now()));
 
   const mastered = useMemo(() => masteredOverTime(store), [store]);
-  const rating = useMemo(() => getTacticsRatingData(), []);
   const puzzle = useMemo<DayPoint[]>(
     () => (rating.tacticsRatingHistory ?? []).map((h): DayPoint => [Math.min(today, dayFromIso(h.date)), h.rating]).sort((a, b) => a[0] - b[0]),
     [rating, today]
@@ -203,7 +211,8 @@ export default function ImprovementCharts({ username, store }: { username: strin
     return Math.min(today - 30, day - Math.max(30, Math.round((today - day) / 4)));
   }, [range, started, today, history]);
 
-  const fromMonth = range === "all" ? "" : monthOfDay(from);
+  // One month more than shown, to find the rating the period started with.
+  const fromMonth = range === "all" ? "" : monthOfDay(from - 31);
   useEffect(() => {
     const stop = new AbortController();
     const show = (h: RatingHistory) => { if (!stop.signal.aborted) setHistory(h); };
@@ -211,11 +220,24 @@ export default function ImprovementCharts({ username, store }: { username: strin
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setLoading(true);
     void updateRatingHistory(username, fromMonth, show, stop.signal).then((h) => {
+      if (stop.signal.aborted) return;
       show(h);
-      if (!stop.signal.aborted) setLoading(false);
+      setLoading(false);
+      if (h.complete) {
+        onLatest(Object.fromEntries(
+          TIME_CLASSES.flatMap((c) => { const last = h.points[c].at(-1); return last ? [[c, last[1]]] : []; })
+        ));
+      }
     });
     return () => stop.abort();
-  }, [username, fromMonth]);
+  }, [username, fromMonth, attempt, onLatest]);
+
+  // A tapped value stays until the player taps somewhere else.
+  useEffect(() => {
+    const away = (e: PointerEvent) => { if (!boxRef.current?.contains(e.target as Node)) setHover(null); };
+    document.addEventListener("pointerdown", away);
+    return () => document.removeEventListener("pointerdown", away);
+  }, []);
 
   useEffect(() => {
     const el = boxRef.current;
@@ -234,10 +256,15 @@ export default function ImprovementCharts({ username, store }: { username: strin
   const compareDay = range === "training" ? started ?? from : from;
   const since = range === "training" ? (started === null ? "in 30 days" : "since you started") : range === "all" ? "in total" : range === "365" ? "in a year" : "in 90 days";
   const masteredNow = mastered.at(-1)?.[1] ?? 0;
-  const puzzleNow = puzzle.at(-1)?.[1] ?? null;
+  const puzzleNow = puzzle.length ? rating.tacticsRating : null;
   const chessNow = chess.at(-1)?.[1] ?? null;
-  const puzzleThen = range === "training" && started !== null ? rating.tacticsRatingStart ?? null : valueAt(puzzle, compareDay) ?? puzzle[0]?.[1] ?? null;
-  const chessThen = valueAt(chess, range === "training" && started !== null ? compareDay - 1 : compareDay) ?? chess.find(([d]) => d >= from)?.[1] ?? null;
+  // The first history entry is the rating AFTER day one, so any period that
+  // includes day one is measured from the starting rating.
+  const puzzleThen = puzzle.length && compareDay <= puzzle[0][0] ? rating.tacticsRatingStart ?? null : valueAt(puzzle, compareDay);
+  // Only a game from before the period is a fair starting point. Without one
+  // there is no change to report, except over the complete history.
+  const chessThen = valueAt(chess, range === "training" && started !== null ? compareDay - 1 : compareDay)
+    ?? (range === "all" && history.complete ? chess[0]?.[1] ?? null : null);
 
   const panels: PanelSpec[] = [
     { key: "mastered", title: "Puzzles mastered", points: mastered, area: true, minSpan: 10, empty: "Starts with the first puzzle you master." },
@@ -292,13 +319,19 @@ export default function ImprovementCharts({ username, store }: { username: strin
         aria-label="Puzzles mastered, puzzle rating and Chess.com rating over the same dates. Use the left and right arrow keys to read values, or open the table below."
         onPointerMove={(e) => move(e.clientX)}
         onPointerDown={(e) => move(e.clientX)}
-        onPointerLeave={() => setHover(null)}
+        onPointerLeave={(e) => { if (e.pointerType !== "touch") setHover(null); }}
+        onPointerCancel={() => setHover(null)}
         onBlur={() => setHover(null)}
         onKeyDown={(e) => {
           if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
           e.preventDefault();
           const step = Math.max(1, Math.round((today - from) / 60)) * (e.key === "ArrowLeft" ? -1 : 1);
-          setHover((h) => Math.max(from, Math.min(today, (h ?? today) + step)));
+          const day = Math.max(from, Math.min(today, (hover ?? today) + step));
+          setHover(day);
+          setSpoken([
+            formatDay(day, { month: "long", day: "numeric", year: "numeric" }),
+            ...panels.map((s) => `${s.title}: ${valueAt(s.points, day) ?? "none yet"}`),
+          ].join(". "));
         }}
         style={{ position: "relative", touchAction: "pan-y", outlineOffset: "4px" }}
       >
@@ -311,7 +344,7 @@ export default function ImprovementCharts({ username, store }: { username: strin
                 <span style={{ color: INK, fontWeight: 700 }}>{spec.title}</span>
                 {hover !== null && (
                   <span style={{ marginLeft: "auto", color: MUTED }}>
-                    {formatDay(hover, { month: "short", day: "numeric", year: "numeric" })}{" "}
+                    {formatDay(hover, { month: "short", day: "numeric", ...(today - from > 365 ? { year: "2-digit" } : {}) })}{" "}
                     <strong style={{ color: INK }}>{v === null ? "–" : v.toLocaleString()}</strong>
                   </span>
                 )}
@@ -337,6 +370,9 @@ export default function ImprovementCharts({ username, store }: { username: strin
         )}
       </div>
 
+      {/* Outside the chart: text inside role="img" is not read out. */}
+      <div aria-live="polite" style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clipPath: "inset(50%)" }}>{spoken}</div>
+
       {available.length > 1 && (
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "0.4rem", marginTop: "0.8rem" }}>
           <span style={{ color: MUTED, fontSize: "0.82rem", marginRight: "0.2rem" }}>Chess.com rating:</span>
@@ -346,6 +382,14 @@ export default function ImprovementCharts({ username, store }: { username: strin
         </div>
       )}
       {loading && chess.length > 0 && <p role="status" style={{ color: MUTED, fontSize: "0.82rem", margin: "0.7rem 0 0" }}>Loading more Chess.com history…</p>}
+      {!loading && !history.complete && (
+        <p role="status" style={{ color: "#fbbf24", fontSize: "0.85rem", margin: "0.7rem 0 0" }}>
+          Some Chess.com history couldn&apos;t be loaded.{" "}
+          <button onClick={() => setAttempt((n) => n + 1)} style={{ background: "none", border: "none", padding: 0, color: "#93c5fd", font: "inherit", textDecoration: "underline", cursor: "pointer" }}>
+            Try again
+          </button>
+        </p>
+      )}
 
       <details style={{ marginTop: "0.9rem" }}>
         <summary style={{ color: "#93c5fd", fontSize: "0.88rem", cursor: "pointer" }}>Show as a table</summary>

@@ -3,6 +3,7 @@ import { installBrowser } from "./browser-stub";
 import { dayFromIso, summarizeMonth, updateRatingHistory } from "@/lib/rating-history";
 import { masteredOverTime, valueAt } from "@/components/ImprovementCharts";
 import type { WoodpeckerStore } from "@/lib/woodpecker";
+import { getTacticsRatingData, updateTacticsRating } from "@/lib/storage";
 
 const at = (iso: string) => new Date(`${iso}T12:00:00`).getTime() / 1000;
 const game = (iso: string, rating: number, over = {}) => ({
@@ -68,5 +69,18 @@ describe("puzzles mastered over time", () => {
     expect(points).toEqual([[dayFromIso("2026-12-01"), 2], [dayFromIso("2026-12-03"), 3]]);
     expect(valueAt(points, dayFromIso("2026-12-02"))).toBe(2);
     expect(valueAt(points, dayFromIso("2026-11-30"))).toBeNull();
+  });
+});
+
+describe("puzzle rating history", () => {
+  it("files an evening session under its local day and replaces an entry dated tomorrow", () => {
+    vi.setSystemTime(new Date(2026, 11, 14, 20, 30));
+    localStorage.setItem("ctt_tactics_rating", JSON.stringify({
+      tacticsRating: 1500, tacticsRatingStart: 1500, totalPuzzlesRated: 5, lastMilestoneAt: 1500,
+      tacticsRatingHistory: [{ date: "2026-12-10", rating: 1490 }, { date: "2026-12-15", rating: 1495 }],
+    }));
+    updateTacticsRating(1500, true);
+    const { tacticsRating, tacticsRatingHistory } = getTacticsRatingData();
+    expect(tacticsRatingHistory).toEqual([{ date: "2026-12-10", rating: 1490 }, { date: "2026-12-14", rating: tacticsRating }]);
   });
 });

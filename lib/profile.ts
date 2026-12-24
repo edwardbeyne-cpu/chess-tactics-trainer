@@ -115,6 +115,13 @@ function saveRatings(stats: ChessComStats): void {
   localStorage.setItem(RATINGS_STAMP, String(Date.now()));
 }
 
+/** Ratings read from newer games than the ones saved here. */
+export function saveLatestRatings(latest: Partial<Record<"rapid" | "blitz" | "bullet", number>>): void {
+  const saved = getRatings();
+  if (!saved) return;
+  try { localStorage.setItem(RATINGS_KEY, JSON.stringify({ ...saved, ...latest })); } catch { /* quota */ }
+}
+
 /** First-time setup. Nothing is saved unless Chess.com confirms the player. */
 export async function connectProfile(input: string): Promise<ConnectResult> {
   const username = normalizeUsername(input);

@@ -144,8 +144,13 @@ function reconcile(store: WoodpeckerStore): WoodpeckerStore {
       changed = true;
     }
     for (const p of set.puzzles) {
-      // Before this was recorded: a mastered puzzle was not served again, so
-      // its last attempt is when it was mastered.
+      // Counted only because the time limit was off for a while: undo it.
+      if (rule === "under10s" && p.masteredAt === p.lastAttemptAt && (p.bestTimeMs ?? 0) >= MASTERY_MS) {
+        delete p.masteredAt;
+        changed = true;
+      }
+      // Mastered before the date was recorded. The last attempt is the best
+      // guess: finished puzzles were rarely served again back then.
       if (p.masteredAt === undefined && p.lastAttemptAt > 0 && isMastered(p, rule)) {
         p.masteredAt = p.lastAttemptAt;
         changed = true;

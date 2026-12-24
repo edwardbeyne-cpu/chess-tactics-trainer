@@ -193,6 +193,21 @@ describe("when a puzzle was mastered", () => {
   });
 });
 
+describe("mastered total and the time limit", () => {
+  it("does not keep slow solves that only counted while the limit was off", async () => {
+    const { store, set, attempt } = await newSet();
+    attempt(0);
+    attempt(1, { solveTimeMs: SLOW });
+    const count = (s: wp.WoodpeckerStore) => s.sets[0].puzzles.filter((p) => p.masteredAt).length;
+    wp.setMasteryRule(store, set.id, "anySolve");
+    let now = wp.loadStore();
+    expect(count(now)).toBe(2);
+    wp.setMasteryRule(now, set.id, "under10s");
+    now = wp.loadStore();
+    expect(count(now)).toBe(1);
+  });
+});
+
 describe("fair scoring", () => {
   it("gives no credit for a retry or a hint", async () => {
     const { set, attempt } = await newSet();
