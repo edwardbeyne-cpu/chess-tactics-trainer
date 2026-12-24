@@ -22,7 +22,7 @@
 
 import { Chess } from "chess.js";
 import { loadAnalysis } from "@/lib/analysis-runner";
-import { getUsername } from "@/lib/profile";
+import { getRatings, getUsername, levelFromGames, type GameLevel } from "@/lib/profile";
 import { getTacticsRatingData } from "@/lib/storage";
 
 export type SetKind = "speed" | "calculation" | "own";
@@ -702,12 +702,33 @@ function spreadThrough<T>(base: T[], extra: T[]): T[] {
   return Array.from({ length: total }, (_, i) => (slots.has(i) ? added.shift() : rest.shift()) as T);
 }
 
+/** Below this many rated puzzles, the app's own rating is still mostly its starting guess. */
+const RATED_ENOUGH = 30;
+/** The first set starts this far below the player's level and ends this far above it. */
+const RAMP_BELOW = 250;
+const RAMP_ABOVE = 150;
+
+const roundTo50 = (n: number) => Math.round(n / 50) * 50;
+
 function anchorRating(store: WoodpeckerStore, kind: SetKind): number {
-  const live = getTacticsRatingData().tacticsRating || 1200;
+  const saved = getTacticsRatingData();
+  const live = saved.tacticsRating || 1200;
   const prior = setsOfKind(store, kind);
   const last = prior[prior.length - 1];
-  // Each set is at least 100 above the last, and never below the live rating.
-  return last ? Math.max(live, last.targetRating + 100) : live;
+  // Each set is 100 to 200 above the last: always a step up, never a leap.
+  if (last) return Math.min(Math.max(live, last.targetRating + 100), last.targetRating + 200);
+  const games = levelFromGames(getRatings())?.level;
+  if (!games) return live;
+  return saved.totalPuzzlesRated >= RATED_ENOUGH ? Math.max(live, games) : games;
+}
+
+/** The ratings a set spans. The first speed set climbs from easy to hard; later ones go on from there. */
+function bandFor(kind: SetKind, level: number, first: boolean): { floor: number; ceiling: number } {
+  // Much harder than speed puzzles.
+  if (kind === "calculation") return { floor: level + 400, ceiling: level + 700 };
+  return first
+    ? { floor: Math.max(LOWEST_FLOOR, roundTo50(level - RAMP_BELOW)), ceiling: roundTo50(level + RAMP_ABOVE) }
+    : { floor: level, ceiling: level + 200 };
 }
 
 export async function generateSet(store: WoodpeckerStore, kind: SetKind): Promise<WoodpeckerSet> {
@@ -716,14 +737,10 @@ export async function generateSet(store: WoodpeckerStore, kind: SetKind): Promis
   const setNumber = setsOfKind(store, kind).length + 1;
   const target = Math.round(anchorRating(store, kind));
 
-  let puzzles: WoodpeckerPuzzle[];
-  let floor: number;
-  let ceiling: number;
+  const { floor, ceiling } = bandFor(kind, target, setNumber === 1);
 
+  let puzzles: WoodpeckerPuzzle[];
   if (kind === "speed") {
-    // At the player's level and up to 200 above it.
-    floor = target;
-    ceiling = target + 200;
     const own = ownGamePuzzles(store, OWN_GAME_PUZZLES_PER_SET);
     const fromCache = pickFromCache(cache, SPEED_SET_SIZE - own.length, floor, ceiling, used, {
       weakThemes: weaknessThemes(),
@@ -733,9 +750,7 @@ export async function generateSet(store: WoodpeckerStore, kind: SetKind): Promis
     // Easier to harder, with the player's own games mixed into every block.
     puzzles = spreadThrough(fromCache, own);
   } else {
-    // Much harder, and longer: prefer lines with 3+ player moves.
-    floor = target + 400;
-    ceiling = target + 700;
+    // Longer too: prefer lines with 3+ player moves.
     puzzles = pickFromCache(cache, CALC_SET_SIZE, floor, ceiling, used, {
       weakThemes: [],
       weakShare: 0,
@@ -790,36 +805,89 @@ export function addOwnGamePuzzles(store: WoodpeckerStore, setId: string): number
 const LOWEST_FLOOR = 600;
 const HIGHEST_FLOOR = 2400;
 
+const untriedSlots = (set: WoodpeckerSet): number[] =>
+  set.puzzles.flatMap((p, i) => (p.attempts === 0 && p.source === "lichess" ? [i] : []));
+
 /**
- * Make the untouched part of a set easier or harder. Anything already
- * attempted stays, so no progress is lost.
+ * Replace the puzzles nobody has tried yet, easiest first. Anything already
+ * attempted stays, so no progress is lost. Returns how many were replaced.
  */
-export async function shiftDifficulty(store: WoodpeckerStore, setId: string, delta: number): Promise<number> {
+async function swapUntried(
+  store: WoodpeckerStore, setId: string, bandOf: (set: WoodpeckerSet) => { floor: number; ceiling: number; target: number } | null
+): Promise<number> {
   const cache = await loadCache();
   syncFromSaved(store);
   const set = store.sets.find((s) => s.id === setId);
-  if (!set) return 0;
-  // The limits stop a change; they never push a set the opposite way.
-  const floor = delta > 0
-    ? Math.max(set.ratingFloor, Math.min(HIGHEST_FLOOR, set.ratingFloor + delta))
-    : Math.min(set.ratingFloor, Math.max(LOWEST_FLOOR, set.ratingFloor + delta));
-  const moved = floor - set.ratingFloor;
-  const slots = set.puzzles.flatMap((p, i) => (p.attempts === 0 && p.source === "lichess" ? [i] : []));
-  if (moved === 0 || slots.length === 0) return 0;
+  const band = set ? bandOf(set) : null;
+  if (!set || !band) return 0;
+  const slots = untriedSlots(set);
+  if (slots.length === 0) return 0;
 
-  const used = usedIdsAcrossAllSets(store);
-  const fresh = pickFromCache(cache, slots.length, floor, set.ratingCeiling + moved, used, {
+  const fresh = pickFromCache(cache, slots.length, band.floor, band.ceiling, usedIdsAcrossAllSets(store), {
     weakThemes: set.kind === "speed" ? weaknessThemes() : [],
     weakShare: 0.5,
     minMoves: set.kind === "calculation" ? 6 : 2,
   });
   fresh.forEach((p, i) => { set.puzzles[slots[i]] = p; });
-  set.ratingFloor = floor;
-  set.ratingCeiling += moved;
-  set.targetRating += moved;
+  set.ratingFloor = band.floor;
+  set.ratingCeiling = band.ceiling;
+  set.targetRating = band.target;
   set.tunedAt = Date.now();
   saveStore(store);
   return fresh.length;
+}
+
+/** Make the untouched part of a set easier or harder. */
+export function shiftDifficulty(store: WoodpeckerStore, setId: string, delta: number): Promise<number> {
+  return swapUntried(store, setId, (set) => {
+    // The limits stop a change; they never push a set the opposite way.
+    const floor = delta > 0
+      ? Math.max(set.ratingFloor, Math.min(HIGHEST_FLOOR, set.ratingFloor + delta))
+      : Math.min(set.ratingFloor, Math.max(LOWEST_FLOOR, set.ratingFloor + delta));
+    const moved = floor - set.ratingFloor;
+    return moved === 0 ? null : { floor, ceiling: set.ratingCeiling + moved, target: set.targetRating + moved };
+  });
+}
+
+/** Catching up from further below the player's level than this would waste a block. */
+const CATCH_UP_BELOW = 400;
+
+export interface LevelOffer extends GameLevel {
+  floor: number;
+  ceiling: number;
+  untried: number;
+}
+
+/**
+ * When a set lies entirely below the player's level: the climb that gets its
+ * untried part there. It goes on from where the set ends now, so the blocks
+ * still get harder step by step. Null once the player has chosen a difficulty.
+ */
+export function levelOffer(set: WoodpeckerSet): LevelOffer | null {
+  const games = levelFromGames(getRatings());
+  if (!games || set.kind === "own" || set.completedAt || set.tunedAt) return null;
+  const goal = bandFor(set.kind, games.level, true);
+  if (set.ratingCeiling >= (set.kind === "speed" ? games.level : goal.floor)) return null;
+  const untried = untriedSlots(set).length;
+  if (untried === 0) return null;
+  const floor = set.kind === "speed" ? Math.max(set.ratingCeiling, roundTo50(games.level - CATCH_UP_BELOW)) : goal.floor;
+  return { ...games, floor, ceiling: goal.ceiling, untried };
+}
+
+/** Take the offer. Returns how many puzzles were replaced. */
+export function matchLevel(store: WoodpeckerStore, setId: string): Promise<number> {
+  return swapUntried(store, setId, (set) => {
+    const offer = levelOffer(set);
+    return offer && { floor: offer.floor, ceiling: offer.ceiling, target: offer.level };
+  });
+}
+
+/** Turn the offer down: this set stays as it is. */
+export function keepDifficulty(store: WoodpeckerStore, setId: string): void {
+  const set = store.sets.find((s) => s.id === setId);
+  if (!set) return;
+  set.tunedAt = Date.now();
+  saveStore(store);
 }
 
 const TRIES_BEFORE_ADVICE = 15;

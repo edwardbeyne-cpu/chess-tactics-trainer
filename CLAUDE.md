@@ -30,7 +30,7 @@ Next.js 16 (App Router), React 19, TypeScript, chess.js, chessground, Stockfish 
 ## How it fits together
 ```
 ProfileGate            asks for a Chess.com username, then renders the app
-lib/profile.ts         username, ratings, starting level (peak puzzle rating − 100)
+lib/profile.ts         username, ratings, puzzle level (rapid rating + 100)
 lib/analysis-runner.ts one analysis at a time, progress, other-tab and crash handling
 lib/game-analysis.ts   checks every move of the last 50 games with Stockfish
 lib/woodpecker.ts      sets, blocks, reviews, difficulty: all training rules live here
@@ -48,6 +48,7 @@ Extra tools (Threat Detection, Drill Tactics, Custom Puzzles, Tools, Dashboard) 
 - Mastered: a clean solve (no hint, not a retry) under 10 seconds. Calculation sets: any clean solve.
 - Reviews 1, 3, 7 and 21 days after mastering, served before new practice. A miss, hint or slow solve sends the puzzle back to practice. After the fourth review it is learned.
 - Opening the study panel before solving counts as a miss: it shows the answer.
+- Set 1 climbs from 250 below the level to 150 above it, in four blocks. Each later set starts 100 to 200 above the last one.
 - Set 1 is built after the game analysis finishes. Missed chances from later analyses replace untried puzzles in the current set.
 
 ## Gotchas

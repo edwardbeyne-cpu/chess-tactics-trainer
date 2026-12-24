@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installBrowser, type FakeStorage } from "./browser-stub";
 import { buildFullBackup, parseBackup, restoreBackup } from "@/lib/backup";
-import { disconnectProfile, estimateLevel, normalizeUsername } from "@/lib/profile";
+import { connectProfile, disconnectProfile, estimateLevel, levelFromGames, normalizeUsername, refreshProfile } from "@/lib/profile";
 import { summarizeMotifs } from "@/lib/game-analysis";
 
 let storage: FakeStorage;
@@ -24,10 +24,42 @@ describe("username", () => {
 });
 
 describe("starting level", () => {
-  it("sits below the best puzzle rating, else is estimated from games", () => {
-    expect(estimateLevel({ tactics: { highest: { rating: 1817 } } })).toBe(1717);
-    expect(estimateLevel({ chess_rapid: { last: { rating: 1200 } } })).toBe(1500);
+  const stats = (rapid?: number, blitz?: number, peak?: number) => ({
+    ...(rapid && { chess_rapid: { last: { rating: rapid } } }), ...(blitz && { chess_blitz: { last: { rating: blitz } } }),
+    ...(peak && { tactics: { highest: { rating: peak } } }),
+  });
+  const saved = () => JSON.parse(storage.getItem("ctt_tactics_rating")!);
+  afterEach(() => { vi.unstubAllGlobals(); });
+  const chessCom = (answer: object) => vi.stubGlobal("fetch", vi.fn(async (url: string) => (
+    { ok: true, status: 200, json: async () => (url.endsWith("/stats") ? answer : url.includes("/games") ? { archives: [] } : { username: "me" }) }
+  )));
+
+  it("sits a little above the rapid rating, whatever the best puzzle rating ever was", () => {
+    expect(estimateLevel(stats(1257, 1081, 1817))).toBe(1357);
+    expect(estimateLevel(stats(undefined, 1081, 1817))).toBe(1281);
+    expect(estimateLevel(stats(600, 1500)), "rapid barely played").toBe(1700);
+    expect(estimateLevel(stats(undefined, undefined, 1817))).toBe(1417);
     expect(estimateLevel(null)).toBe(1200);
+    expect(levelFromGames({ rapid: 1257, blitz: null })).toEqual({ level: 1357, from: "rapid", rating: 1257 });
+    expect(levelFromGames(null)).toBeNull();
+  });
+
+  it("replaces a starting guess from an older version, but never a rating that was trained for", async () => {
+    chessCom(stats(1257));
+    storage.setItem("ctt_tactics_rating", JSON.stringify({ tacticsRating: 800, totalPuzzlesRated: 0 }));
+    await connectProfile("me");
+    expect(saved()).toMatchObject({ tacticsRating: 1357, tacticsRatingStart: 1357 });
+
+    storage.setItem("ctt_tactics_rating", JSON.stringify({ tacticsRating: 990, totalPuzzlesRated: 12 }));
+    refreshProfile();
+    expect(saved()).toEqual({ tacticsRating: 990, totalPuzzlesRated: 12 });
+  });
+
+  it("is filled in for a player an older version knew by name only", async () => {
+    chessCom(stats(1257));
+    storage.setItem("ctt_custom_username", "me");
+    refreshProfile();
+    await vi.waitFor(() => expect(saved().tacticsRating).toBe(1357));
   });
 });
 

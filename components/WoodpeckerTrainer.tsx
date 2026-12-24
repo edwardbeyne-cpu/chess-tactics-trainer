@@ -10,7 +10,7 @@ import { getUsername } from "@/lib/profile";
 import {
   BLOCK_SIZE, FAST_MS, MASTERY_MS, REVIEW_DAYS,
   addOwnGamePuzzles, blockCount, blockOf, blockPuzzles, defaultSet, deleteSet, difficultyAdvice, dueReviews, ensureActiveSets,
-  generateSet, importOwnPuzzles, isDue, isLearned, loadStore, nextUp, practiceLeft, puzzleStatus, recordAttempt,
+  generateSet, importOwnPuzzles, isDue, isLearned, keepDifficulty, levelOffer, loadStore, matchLevel, nextUp, practiceLeft, puzzleStatus, recordAttempt,
   savingWorks, setMasteryRule, setRule, setsOfKind, shiftDifficulty, skipPuzzle, solvedToday, summarize, timeLimitRestartsReviews,
   unlockedBlocks,
   type AttemptOutcome, type MasteryRule, type NextUp, type PuzzleStatus, type SetKind, type WoodpeckerPuzzle,
@@ -399,6 +399,23 @@ export default function WoodpeckerTrainer() {
     if (was?.serve === serve && was.id !== puzzle.id) setStartedAt(Date.now());
   }, [serve, puzzle]);
 
+  const climbToLevel = useCallback(async () => {
+    if (!set) return;
+    setBusy(true);
+    const s = latest();
+    const replaced = await matchLevel(s, set.id);
+    setStore({ ...s });
+    setBusy(false);
+    if (replaced) setNotice(`Swapped ${plural(replaced, "untried puzzle")}. The rest of this set now climbs to your level.`);
+  }, [set, latest]);
+
+  const stayBelowLevel = useCallback(() => {
+    if (!set) return;
+    const s = latest();
+    keepDifficulty(s, set.id);
+    setStore({ ...s });
+  }, [set, latest]);
+
   const changeRule = useCallback((rule: MasteryRule) => {
     if (!set) return;
     if (rule === "under10s" && timeLimitRestartsReviews(set) && !window.confirm(
@@ -481,6 +498,8 @@ export default function WoodpeckerTrainer() {
 
   // A puzzle on the board always wins, so a finished set can still be practised.
   const milestone = set.completedAt && !upNext && !(training && puzzle) ? "set" : opened !== null ? "block" : null;
+  // Not while training: that would change the puzzle on the board.
+  const offer = training && !milestone ? null : levelOffer(set);
 
   return (
     <div style={{ maxWidth: "1100px", margin: "0 auto", display: "flex", flexDirection: "column", gap: "0.9rem" }}>
@@ -547,6 +566,22 @@ export default function WoodpeckerTrainer() {
               {busy ? "Building…" : `Build ${set.kind === "speed" ? "Set" : "Calculation"} ${set.setNumber + 1}`}
             </button>
           ) : null}
+        </div>
+      )}
+
+      {offer && (
+        <div style={{ ...CARD, borderColor: "#fbbf24" }}>
+          <div style={{ color: "#fbbf24", fontWeight: 800, marginBottom: "0.3rem" }}>This set is below your level</div>
+          <p style={{ color: "#cbd5e1", margin: "0 0 0.9rem", lineHeight: 1.55 }}>
+            {`Your Chess.com ${offer.from} rating is ${offer.rating}, and these puzzles stop at ${set.ratingCeiling}. `}
+            {`The ${plural(offer.untried, "puzzle")} you haven't tried can go from ${offer.floor} to ${offer.ceiling} instead${set.kind === "speed" ? ", a little harder in each block" : ""}.`}
+          </p>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
+            <button disabled={busy} style={{ ...PRIMARY, padding: "0.65rem 1.1rem", fontSize: "0.95rem" }} onClick={() => void climbToLevel()}>
+              {busy ? "Swapping…" : "Move up to my level"}
+            </button>
+            <button disabled={busy} style={QUIET} onClick={stayBelowLevel}>Keep these</button>
+          </div>
         </div>
       )}
 
