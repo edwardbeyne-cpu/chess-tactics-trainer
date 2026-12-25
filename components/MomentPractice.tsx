@@ -173,7 +173,8 @@ function Playing({ item, session, title, inStudy, check, onResult, onNext }: {
   const [message, setMessage] = useState<{ tone: "good" | "bad" | "quiet"; text: string } | null>(null);
   const [missed, setMissed] = useState(false);
   const [solved, setSolved] = useState(false); // the question on the board now
-  const [shownAt, setShownAt] = useState(() => Date.now()); // when that question came up
+  const quietSince = useRef(0); // when that question came up, or the button was last pressed
+  useEffect(() => { quietSince.current = performance.now(); }, []);
   const [leaving, setLeaving] = useState(false); // the answer comes up by itself in a moment
   const [studying, setStudying] = useState(false);
   const [tried, setTried] = useState<string[] | undefined>();
@@ -186,8 +187,8 @@ function Playing({ item, session, title, inStudy, check, onResult, onNext }: {
     if (timer.current) clearTimeout(timer.current);
     checking.current = null; // a verdict still on its way has no board to go to
     setStep(next);
-    setShownAt(Date.now());
-    setTried(undefined);
+    quietSince.current = performance.now();
+    if (next === "move") setTried(undefined); // the answer can still be compared with the move just tried
     setSolved(false);
     setLeaving(false);
     if (next === "move") { setMessage(null); setStoppedAt(null); return; }
@@ -249,7 +250,7 @@ function Playing({ item, session, title, inStudy, check, onResult, onNext }: {
 
   function study() {
     if (checking.current) return;
-    if (!scored.current) setMessage({ tone: "bad", text: `Studied before solving. ${score(false)}` }); // the panel shows the answer
+    if (!scored.current && !solved) setMessage({ tone: "bad", text: `Studied before solving. ${score(false)}` }); // the panel shows the answer
     if (timer.current) clearTimeout(timer.current);
     setLeaving(false);
     setStudying(true);
@@ -264,10 +265,14 @@ function Playing({ item, session, title, inStudy, check, onResult, onNext }: {
   // The stored reply answers the move of the game, not another one tried here.
   const asInGame = step !== "punish" && (!tried || tried[0].slice(0, 4) === m.played.slice(0, 4));
   const over = missed || solved;
-  const button = step === "answer" ? "Next" : !over ? "Show answer" : step === "punish" ? "Next question" : "See what happened";
+  const button = step === "answer" ? "Next" : !over ? "Show answer" : step === "punish" ? "Question 2" : "Summary";
   function press() {
     // A click meant for the button that was here before, so that nobody misses the answer.
-    if (Date.now() - shownAt < 700) return;
+    // Counted from the last press, or tapping on and on would still jump past it.
+    const now = performance.now();
+    const early = now - quietSince.current < 700;
+    quietSince.current = now;
+    if (early) return;
     if (step === "answer") onNext();
     else if (over) goTo(step === "punish" ? "move" : "answer");
     else if (!checking.current) {
@@ -282,12 +287,11 @@ function Playing({ item, session, title, inStudy, check, onResult, onNext }: {
       <div style={{ ...CARD, padding: "0.8rem 0 1rem" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.6rem", padding: "0 0.9rem 0.6rem" }}>
           <div style={{ minWidth: 0 }}>
-            <div style={{ color: "#e2e8f0", fontWeight: 800, fontSize: "0.98rem" }}>
+            <div style={{ color: "#e2e8f0", fontWeight: 800, fontSize: "0.98rem", overflowWrap: "anywhere" }}>
               {title} · {number} of {session.size}
-              {m.punish && step !== "answer" && <span style={{ color: "#94a3b8", fontWeight: 600 }}> · question {step === "punish" ? 1 : 2} of 2</span>}
             </div>
             <div aria-live="polite" style={{
-              fontSize: "0.86rem", fontWeight: message ? 600 : 400, lineHeight: 1.4,
+              fontSize: "0.86rem", fontWeight: message ? 600 : 400, lineHeight: 1.4, overflowWrap: "anywhere",
               color: message?.tone === "good" ? "#4ade80" : message?.tone === "bad" ? "#fca5a5" : "#94a3b8",
             }}>
               {message?.text ?? (waitsFor > 0 ? `Ready ${inDays(waitsFor)}. Trying it now starts the ${MISSED_WAIT_DAYS} days over.` : `Against ${item.game.opponent}, ${className(item.game.timeClass).toLowerCase()}, ${gameDate(item.game)}`)}
@@ -298,7 +302,10 @@ function Playing({ item, session, title, inStudy, check, onResult, onNext }: {
             <button onClick={press} style={{ ...(step === "answer" || over ? { ...PRIMARY, padding: "0.55rem 1rem", fontSize: "0.9rem" } : QUIET), visibility: leaving ? "hidden" : "visible" }}>{button}</button>
           </div>
         </div>
-        <p style={{ color: "#e2e8f0", fontSize: "1.05rem", fontWeight: 700, lineHeight: 1.4, margin: 0, padding: "0.1rem 0.9rem 0.8rem", textAlign: "center" }}>{question}</p>
+        <p style={{ color: "#e2e8f0", fontSize: "1.05rem", fontWeight: 700, lineHeight: 1.4, margin: 0, padding: "0.1rem 0.9rem 0.8rem", textAlign: "center" }}>
+          {m.punish && step !== "answer" && <span style={{ display: "block", color: "#94a3b8", fontSize: "0.86rem", fontWeight: 600 }}>Question {step === "punish" ? 1 : 2} of 2</span>}
+          {question}
+        </p>
         {step === "answer" ? (
           <Answer item={item} color={color} onStudy={study} onTry={() => { goTo("move"); setStartedAt(Date.now()); }} />
         ) : (
@@ -310,7 +317,7 @@ function Playing({ item, session, title, inStudy, check, onResult, onNext }: {
             checkMove={checkMove}
             prompt=""
             arrivedBy={step === "punish" ? m.played : undefined}
-            nextLabel={step === "punish" ? "Next question" : "See what happened"}
+            nextLabel={step === "punish" ? "Question 2" : "Summary"}
             onResult={handleResult}
             onAdvance={() => goTo(step === "punish" ? "move" : "answer")}
             onRetry={() => { setStartedAt(Date.now()); setStoppedAt(null); setMessage(null); }}

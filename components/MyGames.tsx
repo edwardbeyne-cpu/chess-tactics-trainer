@@ -120,6 +120,14 @@ export default function MyGames() {
     else if (opened.current) leave();
   }, [username, open, leave]);
 
+  /** Reads again first: at midnight the ones that waited have become ready. */
+  const openMissed = useCallback((study: boolean) => {
+    const latest = takeData(username);
+    setData(latest);
+    const items = study ? toStudy(latest) : missedOf(latest).filter((m) => stateOf(m.standing, latest.now) === "due").map((m) => m.item);
+    if (items.length > 0) open({ key: Date.now(), title: study ? "Study" : "Missed", from: null, items, study });
+  }, [username, open]);
+
   const review = useCallback((items: Item[], title: string) => {
     open({ key: Date.now(), title, from: null, items });
   }, [open]);
@@ -138,7 +146,7 @@ export default function MyGames() {
         <p style={TEXT}>The moves that swung your own games. Redo each one until you have it.</p>
       </div>
       {data.items.length > 0 && <Today data={data} onStart={() => start(NO_FILTER, "My games")} />}
-      <MissedMoments data={data} onOpen={(items, title, study) => open({ key: Date.now(), title, from: null, items, study })} />
+      <MissedMoments data={data} onOpen={openMissed} />
       <SyncStatus sync={sync} data={data} onAgain={again} />
       {data.items.length > 0 && (
         <Overview data={data} filter={filter} onFilter={setFilter} onStart={start} onReview={review} />
@@ -175,26 +183,32 @@ function Today({ data, onStart }: { data: Data; onStart: () => void }) {
 
 // ── Missed ──────────────────────────────────────────────────────────────────
 
-function MissedMoments({ data, onOpen }: { data: Data; onOpen: (items: Item[], title: string, study: boolean) => void }) {
-  const seen = data.items.flatMap((item) => {
-    const standing = data.standing.get(item.id);
-    return standing && standing.misses > 0 ? [{ item, standing }] : [];
-  });
-  const missed = seen.filter((m) => m.standing.missed).sort((a, b) => a.standing.dueAt! - b.standing.dueAt! || b.standing.misses - a.standing.misses);
-  const ready = (m: (typeof missed)[number]) => stateOf(m.standing, data.now) === "due";
+const seenMisses = (data: Data) => data.items.flatMap((item) => {
+  const standing = data.standing.get(item.id);
+  return standing && standing.misses > 0 ? [{ item, standing }] : [];
+});
+/** Soonest first. */
+const missedOf = (data: Data) => seenMisses(data).filter((m) => m.standing.missed)
+  .sort((a, b) => a.standing.dueAt! - b.standing.dueAt! || b.standing.misses - a.standing.misses);
+
+/** What was not practiced since the miss first, the most missed at the top. */
+function toStudy(data: Data): Item[] {
+  const waiting = missedOf(data).filter((m) => stateOf(m.standing, data.now) === "waiting")
+    .map(({ item, standing: s }) => ({ item, id: item.id, misses: s.misses, lastAt: s.practicedAt ?? s.lastAt, practicedAt: s.practicedAt }));
+  return studyOrder(waiting, new Map(waiting.flatMap((m) => (m.practicedAt === null ? [] : [[m.id, m.practicedAt] as const])))).map((m) => m.item);
+}
+
+function MissedMoments({ data, onOpen }: { data: Data; onOpen: (study: boolean) => void }) {
+  const missed = missedOf(data);
   return (
     <MissedCard
       items={missed.map(({ item, standing }) => ({
         key: item.id, label: `${moveName(item.moment.fen, item.moment.played)} against ${item.game.opponent}`, misses: standing.misses, dueAt: standing.dueAt!,
       }))}
-      back={seen.length - missed.length}
+      back={seenMisses(data).length - missed.length}
       how="solve it without help"
-      onTry={() => onOpen(missed.filter(ready).map((m) => m.item), "Missed", false)}
-      onStudy={() => {
-        const waiting = missed.filter((m) => !ready(m)).map((m) => ({ ...m, id: m.item.id, misses: m.standing.misses, lastAt: m.standing.practicedAt ?? m.standing.lastAt }));
-        const practiced = new Map(waiting.flatMap((m) => (m.standing.practicedAt === null ? [] : [[m.id, m.standing.practicedAt] as const])));
-        onOpen(studyOrder(waiting, practiced).map((m) => m.item), "Study", true);
-      }}
+      onTry={() => onOpen(false)}
+      onStudy={() => onOpen(true)}
     />
   );
 }

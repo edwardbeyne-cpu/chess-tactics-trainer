@@ -2,6 +2,7 @@
 
 /** The list of missed puzzles, the same for the training sets and for a drill. */
 
+import { useState } from "react";
 import { daysUntil, MISSED_WAIT_DAYS } from "@/lib/woodpecker";
 
 export interface MissedItem {
@@ -20,6 +21,9 @@ const QUIET: React.CSSProperties = {
   padding: "0.65rem 1.1rem", fontWeight: 700, fontSize: "0.95rem", cursor: "pointer",
 };
 
+/** More than this would push everything below it off a phone. */
+const SHOWN = 12;
+
 export const inDays = (n: number) => (n <= 0 ? "today" : n === 1 ? "tomorrow" : `in ${n} days`);
 export const times = (n: number) => (n === 1 ? "once" : n === 2 ? "twice" : `${n} times`);
 
@@ -33,10 +37,12 @@ export default function MissedCard({ items, back, how, onTry, onStudy }: {
   onTry: () => void;
   onStudy: () => void;
 }) {
+  const [all, setAll] = useState(false);
   if (items.length === 0 && back === 0) return null;
+  const listed = all || items.length <= SHOWN + 3 ? items : items.slice(0, SHOWN);
   const ready = items.filter((m) => daysUntil(m.dueAt) === 0).length;
   const waiting = items.length - ready;
-  const groups = [...new Set(items.map((m) => daysUntil(m.dueAt)))];
+  const groups = [...new Set(listed.map((m) => daysUntil(m.dueAt)))];
   return (
     <section aria-label="Missed puzzles" style={{ backgroundColor: "#13132b", border: "1px solid #2e3a5c", borderRadius: "12px", padding: "1rem 1.1rem" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "0.6rem", flexWrap: "wrap" }}>
@@ -62,7 +68,7 @@ export default function MissedCard({ items, back, how, onTry, onStudy }: {
             {d === 0 ? "Ready to try" : `Ready ${inDays(d)}`}
           </div>
           <ul style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", listStyle: "none", margin: 0, padding: 0 }}>
-            {items.filter((m) => daysUntil(m.dueAt) === d).map((m) => (
+            {listed.filter((m) => daysUntil(m.dueAt) === d).map((m) => (
               <li key={m.key} style={{
                 border: `1px solid ${d === 0 ? "#b45309" : "#2e3a5c"}`, borderRadius: "8px", padding: "0.3rem 0.55rem",
                 backgroundColor: "#0d1621", color: "#e2e8f0", fontSize: "0.82rem", fontVariantNumeric: "tabular-nums",
@@ -74,6 +80,11 @@ export default function MissedCard({ items, back, how, onTry, onStudy }: {
           </ul>
         </div>
       ))}
+      {listed.length < items.length && (
+        <button style={{ background: "none", border: "none", padding: 0, marginTop: "0.8rem", color: "#93c5fd", fontSize: "0.88rem", cursor: "pointer" }} onClick={() => setAll(true)}>
+          Show all {items.length}
+        </button>
+      )}
     </section>
   );
 }
