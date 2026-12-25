@@ -804,7 +804,7 @@ function pickFromCache(
   floor: number,
   ceiling: number,
   used: Set<string>,
-  opts: { weakThemes: string[]; weakShare: number; minMoves: number }
+  opts: { weakThemes: string[]; weakShare: number; minMoves: number; maxMoves?: number }
 ): WoodpeckerPuzzle[] {
   const out: WoodpeckerPuzzle[] = [];
   const seen = new Set<string>(used);
@@ -812,7 +812,7 @@ function pickFromCache(
 
   const eligible = (theme: string, lo: number, hi: number, minMoves: number) =>
     (cache[theme] ?? []).filter(
-      (p) => p.rating >= lo && p.rating <= hi && !seen.has(p.id) && p.moves.length >= minMoves
+      (p) => p.rating >= lo && p.rating <= hi && !seen.has(p.id) && p.moves.length >= minMoves && p.moves.length <= (opts.maxMoves ?? Infinity)
     );
 
   const take = (fromThemes: string[], n: number, lo: number, hi: number, minMoves: number) => {
@@ -858,12 +858,34 @@ function pickFromCache(
   return out.sort((a, b) => a.rating - b.rating);
 }
 
-/** An easy way into a calculation set: every extra move to see counts like this many rating points. */
+/** In a calculation set, every extra move to see counts like this many rating points. */
 const EXTRA_MOVE = 60;
+/** One puzzle in this many has a line of seven moves or more. If all were equally long, the player would know when to stop. */
+const LONG_EVERY = 4;
+/** Before the first long one, for an easy way into the set. */
+const SHORT_FIRST = 5;
 
-function shortestFirst(puzzles: WoodpeckerPuzzle[]): WoodpeckerPuzzle[] {
+/** The puzzles of a calculation set, or of the untried part of one: easier to harder, with long lines at irregular places in between. */
+function pickLines(cache: Record<string, CachedPuzzle[]>, count: number, floor: number, ceiling: number, used: Set<string>): WoodpeckerPuzzle[] {
+  const any = { weakThemes: [], weakShare: 0 };
+  // The opponent's move that starts a puzzle is counted here, so 6 is a line of five.
+  // Where there are too few long ones, the search falls back on any puzzle. Those are left out again.
+  const picked = pickFromCache(cache, Math.round(count / LONG_EVERY), floor, ceiling, used, { ...any, minMoves: 8 }).filter((p) => p.solution.length > 5);
+  picked.push(...pickFromCache(cache, count - picked.length, floor, ceiling, new Set([...used, ...picked.map((p) => p.id)]), { ...any, minMoves: 6, maxMoves: 7 }));
   const effort = (p: WoodpeckerPuzzle) => p.rating + EXTRA_MOVE * p.solution.length;
-  return puzzles.sort((a, b) => effort(a) - effort(b));
+  picked.sort((a, b) => effort(a) - effort(b));
+
+  const long = picked.filter((p) => p.solution.length > 5);
+  const short = picked.filter((p) => p.solution.length <= 5);
+  const start = short.splice(0, SHORT_FIRST);
+  const rest = short.length + long.length;
+  // Every stretch gets one long line, somewhere in it.
+  const stretch = rest / long.length;
+  const slots = new Set(long.map((_, i) => {
+    const [from, to] = [Math.floor(i * stretch), Math.floor((i + 1) * stretch)];
+    return from + Math.floor(Math.random() * (to - from));
+  }));
+  return [...start, ...Array.from({ length: rest }, (_, i) => (slots.has(i) ? long : short).shift()!)];
 }
 
 /** Same position = same puzzle, whichever analysis run found it. */
@@ -957,12 +979,7 @@ export async function generateSet(store: WoodpeckerStore, kind: SetKind): Promis
     // Easier to harder, with the player's own games mixed into every block.
     puzzles = spreadThrough(fromCache, own);
   } else {
-    // Longer too: prefer lines with 3+ player moves.
-    puzzles = shortestFirst(pickFromCache(cache, CALC_SET_SIZE, floor, ceiling, used, {
-      weakThemes: [],
-      weakShare: 0,
-      minMoves: 6,
-    }));
+    puzzles = pickLines(cache, CALC_SET_SIZE, floor, ceiling, used);
   }
 
   const set: WoodpeckerSet = {
@@ -1034,12 +1051,10 @@ async function swapUntried(
   const slots = untriedSlots(set);
   if (slots.length === 0) return 0;
 
-  const fresh = pickFromCache(cache, slots.length, band.floor, band.ceiling, usedIdsAcrossAllSets(store), {
-    weakThemes: set.kind === "speed" ? weaknessThemes() : [],
-    weakShare: 0.5,
-    minMoves: set.kind === "calculation" ? 6 : 2,
-  });
-  if (set.kind === "calculation") shortestFirst(fresh);
+  const used = usedIdsAcrossAllSets(store);
+  const fresh = set.kind === "calculation"
+    ? pickLines(cache, slots.length, band.floor, band.ceiling, used)
+    : pickFromCache(cache, slots.length, band.floor, band.ceiling, used, { weakThemes: weaknessThemes(), weakShare: 0.5, minMoves: 2 });
   fresh.forEach((p, i) => { set.puzzles[slots[i]] = p; });
   set.ratingFloor = band.floor;
   set.ratingCeiling = band.ceiling;
@@ -1098,10 +1113,11 @@ const FAR_ABOVE = 150;
 /**
  * For a calculation set from when they were built much harder, because the
  * pieces moved while solving: the ratings its untried part would get now. Asked
- * once, and only while the set is hardly started.
+ * once, and only while the set is hardly started. Sets built since then are a
+ * step up from the last one on purpose.
  */
 export function gentlerOffer(set: WoodpeckerSet): Pick<LevelOffer, "level" | "floor" | "ceiling" | "untried"> | null {
-  if (set.kind !== "calculation" || set.completedAt || set.tunedAt) return null;
+  if (set.kind !== "calculation" || set.completedAt || set.tunedAt || set.ratingFloor - set.targetRating <= CALC_FROM) return null;
   const level = playerLevel();
   const goal = bandFor("calculation", level, true);
   const untried = untriedSlots(set).length;

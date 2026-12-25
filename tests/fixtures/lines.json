@@ -1,5 +1,5 @@
 {
- "about": "Puzzles of the collection with what Stockfish said (score, mate, line) about the positions that the tests judge.",
+ "about": "Puzzles of the collection with what Stockfish said (score, mate, line) about the positions that the tests judge. `longer` has the longer looks.",
  "puzzles": {
   "03LjM": {
    "fen": "8/8/1ppk3p/p5pP/P1PK2P1/1P6/8/8 w - - 2 40",
@@ -29,6 +29,18 @@
      541,
      null,
      "d4c4 b6a7 c4c5 a7b7 c5d6 b7b6 d6d7"
+    ]
+   },
+   "longer": {
+    "8/8/1pp1k2p/p1P3pP/P2K2P1/1P6/8/8 w - - 1 41": [
+     1663,
+     null,
+     "c5b6 c6c5 d4c4 e6d6 c4b5 d6e6 b6b7"
+    ],
+    "8/8/2pk3p/p1p3pP/P2K2P1/1P6/8/8 w - - 0 41": [
+     652,
+     null,
+     "d4c4 d6e5 c4c5 e5f4 b3b4 f4g4 b4a5"
     ]
    }
   },
@@ -194,6 +206,90 @@
    "fen": "2rq1rk1/pR2ppbp/6p1/3Pn3/4P3/4BP2/P2QBP1P/4K2R b K - 0 15",
    "solution": "e5f3 e2f3 g7c3 e1g1 c3d2",
    "looks": {}
+  },
+  "0Udmi": {
+   "fen": "8/p7/1p1k3p/2p3pP/2P2pP1/1P3P2/P7/1K6 b - - 0 43",
+   "solution": "d6e5 b1c2 e5d4 c2d2 a7a6 a2a3 b6b5 c4b5 a6b5",
+   "looks": {
+    "8/p7/1p5p/2p1k1pP/2P2pP1/1P3P2/PK6/8 b - - 2 44": [
+     747,
+     null,
+     "e5d4 b3b4 d4e3 a2a4 e3f3 b2c3 f3g4"
+    ],
+    "8/p7/1p5p/2p1k1pP/2P2pP1/1P3P2/P1K5/8 b - - 2 44": [
+     452,
+     null,
+     "e5d4 c2d2 a7a6 a2a3 b6b5 b3b4 c5b4"
+    ]
+   },
+   "longer": {
+    "8/p7/1p5p/2p1k1pP/2P2pP1/1P3P2/PK6/8 b - - 2 44": [
+     915,
+     null,
+     "e5d4 b2a3 d4e3 a3a4 e3f3 a4b5 f3g4"
+    ],
+    "8/p7/1p5p/2p1k1pP/2P2pP1/1P3P2/P1K5/8 b - - 2 44": [
+     701,
+     null,
+     "e5d4 c2d2 a7a6 a2a3 b6b5 c4b5 a6b5"
+    ]
+   }
+  },
+  "0449R": {
+   "fen": "5rk1/1b4p1/p1p1p3/2Pp4/3q4/8/PP4PQ/K6R w - - 0 30",
+   "solution": "h2h8 g8f7 h1f1 f7g6 h8f8",
+   "looks": {
+    "5r1Q/1b3kp1/p1p1p3/2Pp4/8/8/PP3qP1/K4R2 w - - 4 32": [
+     null,
+     8,
+     "f1f2 f7g6 h8f8 g6h5 f2f7 g7g6 f8h8"
+    ],
+    "5r1Q/1b4p1/p1p1p1k1/2Pp4/3q4/8/PP4P1/K4R2 w - - 4 32": [
+     603,
+     null,
+     "h8f8 d4h4 f8f7 g6h7 f7b7 h4h2 g2g4"
+    ]
+   },
+   "longer": {
+    "5r1Q/1b3kp1/p1p1p3/2Pp4/8/8/PP3qP1/K4R2 w - - 4 32": [
+     null,
+     4,
+     "f1f2 f7g6 f2f8 b7c8 g2g4 e6e5 h8h5"
+    ],
+    "5r1Q/1b4p1/p1p1p1k1/2Pp4/3q4/8/PP4P1/K4R2 w - - 4 32": [
+     617,
+     null,
+     "h8f8 d4h4 f8f7 g6h7 f7b7 h4g4 b7f7"
+    ]
+   }
+  },
+  "1l8W5": {
+   "fen": "3r1k2/pp2r3/1q5p/4BbpB/2Qpp3/7P/PP4P1/4R2K w - - 4 33",
+   "solution": "e1f1 b6e6 c4e6 e7e6 f1f5",
+   "looks": {
+    "3r1k2/pp6/1q2r2p/4BbpB/2Qpp3/7P/PP4P1/5R1K w - - 6 34": [
+     null,
+     15,
+     "f1f5 f8g8 h5f7 g8f8 f7e6 f8e7 e5f6"
+    ],
+    "3r1k2/pp2r3/4q2p/4BbpB/2Qpp3/7P/PP4P1/5R1K w - - 6 34": [
+     382,
+     null,
+     "c4e6 e7e6 f1f5 f8e7 f5f7 e7e8 e5c7"
+    ]
+   },
+   "longer": {
+    "3r1k2/pp6/1q2r2p/4BbpB/2Qpp3/7P/PP4P1/5R1K w - - 6 34": [
+     null,
+     15,
+     "f1f5 f8g8 h5f7 g8f8 f7e6 f8e7 e5f6"
+    ],
+    "3r1k2/pp2r3/4q2p/4BbpB/2Qpp3/7P/PP4P1/5R1K w - - 6 34": [
+     392,
+     null,
+     "c4e6 e7e6 f1f5 f8e7 f5f7 e7e8 e5c7"
+    ]
+   }
   }
  }
 }

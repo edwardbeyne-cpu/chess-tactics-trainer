@@ -552,20 +552,35 @@ describe("calculation sets", () => {
     const old = store.sets.find((s) => s.id === calc.id)!;
     delete old.tunedAt;
     delete old.layoutAt;
+    old.targetRating = 1700; // the level it was built for
     wp.saveStore(store);
     for (let index = 0; index < tried; index++) wp.recordAttempt(store, { setId: calc.id, index, correct: index % 2 === 0, usedHint: false, isRetry: false, solveTimeMs: 90_000 });
     return store;
   }
 
-  it("run from 150 to 450 above the level, with long lines, and start with the easiest", async () => {
+  it("run from 150 to 450 above the level, and start with the easiest", async () => {
     const { store } = await newSet();
     const calc = calcOf(store);
     expect(calc).toMatchObject({ targetRating: 1700, ratingFloor: 1850, ratingCeiling: 2150, masteryRule: "anySolve" });
     expect(calc.puzzles).toHaveLength(50);
     expect(calc.puzzles.every((p) => p.rating >= 1850 && p.rating <= 2150 && p.solution.length >= 5)).toBe(true);
-    const effort = calc.puzzles.map((p) => p.rating + 60 * p.solution.length);
-    expect(effort).toEqual([...effort].sort((a, b) => a - b));
-    expect(calc.puzzles[0].solution).toHaveLength(5);
+    const ratings = calc.puzzles.filter((p) => p.solution.length === 5).map((p) => p.rating);
+    expect(ratings).toEqual([...ratings].sort((a, b) => a - b));
+  });
+
+  it("begin with five short lines, then have a long one every now and then, so that the length can't be guessed", async () => {
+    const { store } = await newSet();
+    const first = calcOf(store);
+    const second = await wp.generateSet(store, "calculation");
+    for (const { puzzles } of [first, second]) {
+      const long = puzzles.flatMap((p, i) => (p.solution.length >= 7 ? [i] : []));
+      expect(long).toHaveLength(13);
+      expect(long[0]).toBeGreaterThanOrEqual(5);
+      expect(Math.max(...long.map((at, k) => at - (long[k - 1] ?? 4))), "no long wait for the next one").toBeLessThanOrEqual(8);
+    }
+    const places = ({ puzzles }: wp.WoodpeckerSet) => puzzles.map((p) => (p.solution.length >= 7 ? "L" : "-")).join("");
+    expect(places(first), "no pattern to learn").not.toBe(places(second));
+    expect(new Set([...first.puzzles, ...second.puzzles].map((p) => p.id)).size).toBe(100);
   });
 
   it("built much harder before can be swapped for easier ones, and what was tried stays", async () => {
@@ -590,6 +605,18 @@ describe("calculation sets", () => {
     wp.keepDifficulty(store, calcOf(store).id);
     expect(wp.gentlerOffer(calcOf(wp.loadStore()))).toBeNull();
     expect(calcOf(wp.loadStore()).puzzles).toEqual(before);
+  });
+
+  it("built the new way are never offered easier ones, however the level goes", async () => {
+    const { store } = await newSet();
+    const sets = [calcOf(store)];
+    for (let n = 2; n <= 4; n++) sets.push(await wp.generateSet(store, "calculation"));
+    expect(sets.map((s) => s.ratingFloor), "each a step up from the last").toEqual([1850, 1950, 2050, 2150]);
+    expect(sets.map(wp.gentlerOffer)).toEqual([null, null, null, null]);
+    storage.setItem("ctt_tactics_rating", JSON.stringify({ tacticsRating: 1400, tacticsRatingHistory: [], totalPuzzlesRated: 90 }));
+    storage.setItem("ctt_platform_ratings_v2", JSON.stringify({ rapid: 1300, blitz: 1300, bullet: 1300, main: "rapid" }));
+    expect(wp.playerLevel()).toBeLessThan(1700);
+    expect(sets.map(wp.gentlerOffer)).toEqual([null, null, null, null]);
   });
 
   it("are left alone when a good part is done, or when they are close to the level", async () => {

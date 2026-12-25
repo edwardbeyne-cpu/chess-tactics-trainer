@@ -193,6 +193,28 @@ function PickKind({ store, kind, small, onPick }: { store: WoodpeckerStore; kind
   );
 }
 
+/** `small`: next to a puzzle, where the board needs the room. */
+function NotSaved({ store, small }: { store: WoodpeckerStore; small: boolean }) {
+  return (
+    <div role="alert" style={{ backgroundColor: "#2a1215", border: "1px solid #ef4444", borderRadius: "10px", color: "#fecaca", lineHeight: 1.5, ...(small ? { padding: "0.45rem 0.7rem", margin: "0 0.9rem 0.6rem", fontSize: "0.85rem" } : { padding: "0.8rem 1rem", fontSize: "0.92rem" }) }}>
+      Your progress isn&apos;t being saved: this browser&apos;s storage is full or blocked. Keep this tab open and download a backup now.
+      {!small && " It includes everything from this session."}
+      <div style={{ marginTop: small ? "0.3rem" : "0.6rem" }}>
+        <button
+          style={{ ...QUIET, color: "#ffffff", borderColor: "#ef4444", ...(small && { padding: "0.3rem 0.7rem", fontSize: "0.82rem" }) }}
+          onClick={() => downloadFile(
+            `chess-trainer-backup-${new Date().toISOString().slice(0, 10)}.json`,
+            buildFullBackup({ ctt_woodpecker: JSON.stringify(store) }),
+            "application/json"
+          )}
+        >
+          Download backup
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function Switch({ on, label, note, onChange }: { on: boolean; label: string; note?: string; onChange: (on: boolean) => void }) {
   return (
     <button role="switch" aria-checked={on} onClick={() => onChange(!on)} style={{ display: "inline-flex", alignItems: "center", gap: "0.55rem", background: "none", border: "none", padding: "0.2rem 0", cursor: "pointer", color: "#cbd5e1", fontSize: "0.88rem", textAlign: "left" }}>
@@ -210,8 +232,13 @@ function Switch({ on, label, note, onChange }: { on: boolean; label: string; not
 const KIND_KEY = "ctt_training_kind";
 const lastKind = (): SetKind => { try { return sessionStorage.getItem(KIND_KEY) === "calculation" ? "calculation" : "speed"; } catch { return "speed"; } };
 
-/** "Next" ignores a tap this soon after it came up, or after the last tap: nobody should miss the summary. */
+/**
+ * "Next" after a line, and what else a second tap could hit, ignore a tap this
+ * soon after the screen has changed: it was meant for what was there before.
+ */
 const TOO_SOON_MS = 700;
+/** Tapping on and on this fast is no answer to anything on the screen. */
+const SAME_TAP_MS = 300;
 
 type Screen = "loading" | "preparing" | "building" | "start" | "training";
 
@@ -283,7 +310,9 @@ export default function WoodpeckerTrainer() {
   const missedRun = useRef<{ tried: number; back: number } | null>(null); // how a run through "Missed" is going
   const openedByMiss = useRef<number | null>(null); // the block a miss opened: shown once the player moves on
   const advanceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const summaryAt = useRef(0); // when the summary of a line came up, or "Next" was last pressed
+  const changedAt = useRef(0); // when a puzzle came up, or its line went from one stage to the next
+  const nextAt = useRef(0); // when "Next" was last pressed after a line
+  const boardTouched = useRef(false); // with pieces that move: anything was pressed since the puzzle came up
   const cardRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const skipAnalysisRef = useRef<() => void>(() => {});
@@ -357,10 +386,10 @@ export default function WoodpeckerTrainer() {
     check.warm();
     return () => check.dispose();
   }, [asLine, check]);
-  const look = useCallback((fen: string) => check.look(fen), [check]);
+  const look = useCallback((fen: string, longer?: boolean) => check.look(fen, longer), [check]);
+  const justChanged = () => performance.now() - changedAt.current < TOO_SOON_MS;
   const onLineStage = useCallback((stage: LineStage) => {
-    if (stage === "summary") summaryAt.current = performance.now();
-    if (stage === "playing" && window.innerWidth < 700) cardRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+    changedAt.current = performance.now();
     setLineStage(stage);
   }, []);
 
@@ -370,6 +399,8 @@ export default function WoodpeckerTrainer() {
     scoredRef.current = false;
     solvingRef.current = next !== null;
     openedByMiss.current = null;
+    changedAt.current = performance.now();
+    boardTouched.current = false;
     setCurrent(next);
     setServe((n) => n + 1);
     setStartedAt(Date.now());
@@ -391,6 +422,10 @@ export default function WoodpeckerTrainer() {
   useEffect(() => {
     if (asLine && window.innerWidth < 700) cardRef.current?.scrollIntoView({ block: "start" });
   }, [asLine, serve]);
+  // The board plays the line. By now the card has the warning in it when the result could not be saved.
+  useEffect(() => {
+    if (asLine && lineStage === "playing" && window.innerWidth < 700) cardRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+  }, [asLine, lineStage]);
 
   /**
    * Always read the saved copy first, so a second tab is never overwritten.
@@ -598,11 +633,13 @@ export default function WoodpeckerTrainer() {
   const tryOnBoard = useCallback(() => { setBoardMoves(true); handleRetry(); }, [handleRetry]);
 
   const switchMovePieces = useCallback((on: boolean) => {
+    if (justChanged()) return;
     savePuzzleSettings({ ...loadPuzzleSettings(), movePieces: on });
     setMovePieces(on);
-    // A line nobody asked for help with changes over at once. Otherwise the next puzzle does.
-    if (asLine && puzzle && lineStage === "thinking" && !loadDraft(puzzle.id, puzzle.fen)?.hint) setBoardMoves(on);
-    else setSwitchWaits(on !== boardMoves);
+    // A puzzle that has given nothing away yet changes over at once, there and back. Otherwise the next one does.
+    const untouched = asLine ? lineStage === "thinking" && !!puzzle && !loadDraft(puzzle.id, puzzle.fen)?.hint : !scoredRef.current && !boardTouched.current;
+    if (untouched) { setBoardMoves(on); boardTouched.current = false; }
+    setSwitchWaits(!untouched && on !== boardMoves);
   }, [asLine, puzzle, lineStage, boardMoves]);
 
   const study = useCallback(() => {
@@ -618,10 +655,10 @@ export default function WoodpeckerTrainer() {
     if (!current || !puzzle) return;
     if (scoredRef.current) {
       if (asLine) {
-        const now = performance.now();
-        const early = lineStage !== "summary" || now - summaryAt.current < TOO_SOON_MS;
-        summaryAt.current = now;
-        if (early) return;
+        // Nobody should miss the summary by accident.
+        const again = performance.now() - nextAt.current < SAME_TAP_MS;
+        nextAt.current = performance.now();
+        if (lineStage !== "summary" || again || justChanged()) return;
       }
       advance();
       return;
@@ -773,6 +810,7 @@ export default function WoodpeckerTrainer() {
   const gridBlock = shownBlock ?? (current && current.setId === set.id ? blockOf(current.index) : openBlock);
   const training = screen === "training";
   const themeSaid = puzzle !== null && drillType(puzzle.theme) !== null; // the summary of a line explains it
+  const waitForLine = asLine && (lineStage === "checking" || lineStage === "playing");
   const said = asLine && lineStage !== "summary" ? null : message; // the board shows the line first
   const hasNewerSet = setsOfKind(store, set.kind).some((s) => s.setNumber > set.setNumber);
 
@@ -788,7 +826,7 @@ export default function WoodpeckerTrainer() {
   const pickKind = (
     <PickKind store={store} kind={set.kind} small={onPuzzle} onPick={(kind) => {
       const to = defaultSet(store, kind);
-      if (!to || (kind === set.kind && !training)) return;
+      if (!to || (onPuzzle && justChanged()) || (to.id === set.id && (onPuzzle || !training))) return;
       selectSet(to.id);
       window.scrollTo({ top: 0 });
     }} />
@@ -802,24 +840,8 @@ export default function WoodpeckerTrainer() {
         @media (max-width: 699px) { .wp-said { min-height: 2.8em; } }
       `}</style>
 
-      {saveFailed && (
-        <div role="alert" style={{ backgroundColor: "#2a1215", border: "1px solid #ef4444", borderRadius: "10px", padding: "0.8rem 1rem", color: "#fecaca", fontSize: "0.92rem", lineHeight: 1.5 }}>
-          Your progress isn&apos;t being saved: this browser&apos;s storage is full or blocked. Keep this tab open and download a backup now.
-          It includes everything from this session.
-          <div style={{ marginTop: "0.6rem" }}>
-            <button
-              style={{ ...QUIET, color: "#ffffff", borderColor: "#ef4444" }}
-              onClick={() => downloadFile(
-                `chess-trainer-backup-${new Date().toISOString().slice(0, 10)}.json`,
-                buildFullBackup({ ctt_woodpecker: JSON.stringify(store) }),
-                "application/json"
-              )}
-            >
-              Download backup
-            </button>
-          </div>
-        </div>
-      )}
+      {/* On a phone the page scrolls to the puzzle, so then the warning is in there. */}
+      {saveFailed && !onPuzzle && <NotSaved store={store} small={false} />}
 
       {/* Below the puzzle while one is on the board: next to "Next" it would be pressed by accident. */}
       {!onPuzzle && pickKind}
@@ -877,7 +899,7 @@ export default function WoodpeckerTrainer() {
           </p>
           {upNext && (
             <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem", alignItems: "center" }}>
-              <button style={PRIMARY} onClick={() => { setSessionSolved(0); begin(upNext); }}>
+              <button style={PRIMARY} onClick={() => { setSessionSolved(0); begin(upNext); window.scrollTo({ top: 0 }); }}>
                 {due > 0 && missedDue === due ? "Try them now" : due > 0 ? "Start reviews" : openSum.fresh === openSum.total ? "Start training" : "Continue training"}
               </button>
               {missedDue > 0 && missedDue < due && (
@@ -928,6 +950,7 @@ export default function WoodpeckerTrainer() {
 
       {training && !milestone && puzzle && puzzleSet && current && (
         <div ref={cardRef} style={{ ...CARD, padding: "0.8rem 0 1rem" }}>
+          {saveFailed && <NotSaved store={store} small />}
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.6rem", padding: "0 0.9rem 0.6rem" }}>
             <div style={{ minWidth: 0 }}>
               <div style={{ color: isReview ? "#fbbf24" : "#e2e8f0", fontWeight: 800, fontSize: "0.98rem" }}>
@@ -947,7 +970,7 @@ export default function WoodpeckerTrainer() {
                 onClick={skip}
                 style={{
                   ...(stoppedAt !== null ? { ...PRIMARY, padding: "0.55rem 1rem", fontSize: "0.9rem" } : { ...QUIET, padding: "0.55rem 0.9rem" }),
-                  visibility: asLine && (lineStage === "checking" || lineStage === "playing") ? "hidden" : "visible",
+                  visibility: waitForLine ? "hidden" : "visible",
                 }}
               >
                 {stoppedAt !== null ? "Next" : "Skip"}
@@ -969,23 +992,26 @@ export default function WoodpeckerTrainer() {
           ) : explaining ? (
             <Explain fen={puzzle.fen} solution={puzzle.solution} tried={tried} theme={puzzle.theme} onStudy={study} onTry={handleRetry} />
           ) : (
-            <TacticBoard
-              key={`${current.setId}_${puzzle.id}_${serve}`}
-              puzzleData={{ fen: puzzle.fen, solution: puzzle.solution, rating: puzzle.rating, theme: puzzle.theme }}
-              ratingLabel={puzzle.source === "own-game" ? "From your game" : undefined}
-              onResult={handleResult}
-              onAdvance={() => advanceRef.current()}
-              onRetry={handleRetry}
-              onCctUnlocked={() => setStartedAt(Date.now())}
-              showAnalysis={studying}
-              onAnalyzeClick={study}
-              untimed={inHead}
-              quiet
-            />
+            <div onPointerDownCapture={() => { boardTouched.current = true; }} onClickCapture={() => { boardTouched.current = true; }}>
+              <TacticBoard
+                key={`${current.setId}_${puzzle.id}_${serve}`}
+                puzzleData={{ fen: puzzle.fen, solution: puzzle.solution, rating: puzzle.rating, theme: puzzle.theme }}
+                ratingLabel={puzzle.source === "own-game" ? "From your game" : undefined}
+                onResult={handleResult}
+                onAdvance={() => advanceRef.current()}
+                onRetry={handleRetry}
+                onCctUnlocked={() => setStartedAt(Date.now())}
+                showAnalysis={studying}
+                onAnalyzeClick={study}
+                untimed={inHead}
+                quiet
+              />
+            </div>
           )}
 
           {inHead && (
-            <div style={{ padding: "0.7rem 0.9rem 0" }}>
+            // Gone while the line is played: the card is short then, and the switch would be where "That's my line" was.
+            <div style={{ padding: "0.7rem 0.9rem 0", visibility: waitForLine ? "hidden" : "visible" }}>
               <Switch on={movePieces} label="Move the pieces as I go" note={switchWaits ? "(from the next puzzle)" : undefined} onChange={switchMovePieces} />
             </div>
           )}

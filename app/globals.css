@@ -198,11 +198,20 @@ cg-board {
   font-weight: 700 !important;
   opacity: 0.8 !important;
 }
+/* Every number and letter in a corner of its own square. Chessground shifts the rows by a fixed 20 and 24px, which is another rank or file on a phone. */
+.cg-wrap coords.ranks {
+  top: 0 !important;
+}
 .cg-wrap coords.ranks coord {
-  top: 1px !important;
-  left: 2px !important;
+  padding-top: 2px;
+  line-height: 1.2;
+  transform: none !important;
+}
+.cg-wrap coords.files {
+  left: 0 !important;
 }
 .cg-wrap coords.files coord {
-  bottom: 1px !important;
-  right: 2px !important;
+  flex: 1 1 0;
+  padding-right: 3px;
+  text-align: right;
 }

@@ -74,14 +74,17 @@ Extra tools (Threat Detection, Custom Puzzles, Tools, Dashboard) are off the men
 
 ## Calculation
 - The player enters the whole line, the opponent's replies too, while the board keeps showing the start (`LinePractice`). Nothing on the screen may tell how long the line is. After "That's my line" the board plays it, and the summary waits for "Next", also after a clean line. No clock.
-- `judgeLine()` stops at the first move that is wrong. An own move has to be the puzzle's, a checkmate, or within 5 points of win chance (`NEARLY`). Going back to a position from before is wrong, although the engine still likes it. A reply has to be the puzzle's or as good a defense: it is a miss when it gives away 8 points and 150 centipawns more, or gets mated sooner (mates up to 3 moves; a block that only delays the mate doesn't count).
+- `judgeLine()` stops at the first move that is wrong. An own move has to be the puzzle's, a checkmate, or within 5 points of win chance (`NEARLY`). Going back to a position from before is wrong, although the engine still likes it. A reply has to be the puzzle's or as good a defense: it is a miss when it gives away 8 points and 150 centipawns more, or gets mated sooner (mates up to 3 moves; a block that only delays the mate doesn't count). Except for those near mates, the engine takes a longer look (depth 22, 3 seconds) before a reply is called weaker: far ahead, two short looks can differ by more than the limit.
 - Away from the puzzle's line the end is a checkmate, as much won as in the puzzle, or as many own moves.
 - Without an engine the puzzle decides about own moves. Another reply can't be judged then: no miss, the puzzle's reply is entered and the player goes on.
 - A line that is right so far is never a miss: "Right so far. It goes on."
+- A hint judges the line first (`findHint()`): it points at the move where the line breaks, or at the player's next move. When there is nothing left to find, it says so and doesn't count.
+- `MoveCheck` answers one question at a time. Two searches at once would get each other's answers.
+- What a second tap could hit after "That's my line", "Next" or a hint waits 700 ms (`changedAt` in `WoodpeckerTrainer`, `upSince` in `LinePractice`).
 - The unfinished line and a used hint are kept in sessionStorage (`ctt_line_draft`), so a reload neither loses the line nor forgives the hint. `ctt_training_kind` remembers Speed or Calculation for the tab.
 - The wrong line goes into `ctt_study`. With an even number of moves it ends in a reply the player expected: `Explain` can't show that, see `StudyMissed`.
-- "Move the pieces as I go" is `movePieces` in `ctt_puzzle_settings`: the old way, with `TacticBoard`. A set with a time limit always uses it.
-- New sets run from 150 to 450 above the level, the shortest and easiest first. Sets from before (400 to 700) stay as they are; `gentlerOffer()` asks once whether to swap the untried puzzles while 10 or fewer were tried.
+- "Move the pieces as I go" is `movePieces` in `ctt_puzzle_settings`: the old way, with `TacticBoard`. It changes a puzzle over at once as long as nothing was given away, otherwise the next one. A set with a time limit always uses it.
+- New sets run from 150 to 450 above the level, easier to harder. The first five lines are short; after that about one in four has seven moves or more, or the player would know when to stop. Sets from before (400 to 700) stay as they are; `gentlerOffer()` asks once whether to swap the untried puzzles while 10 or fewer were tried.
 - `tests/fixtures/lines.json` has real puzzles with the engine's answers.
 
 ## Drills

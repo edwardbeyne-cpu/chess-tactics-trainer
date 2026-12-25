@@ -1,9 +1,12 @@
 import { Chess } from "chess.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  aboutReply, cantPick, enterMove, enterTyped, isOver, judgeLine, legalPart, loadDraft, nameAt, picksAnother, reached, remembering, saveDraft, weakerReply,
+  aboutReply, cantPick, enterMove, enterTyped, findHint, hintFits, hintText, isOver, judgeLine, legalPart, loadDraft, nameAt, picksAnother, reached, remembering,
+  saveDraft, weakerReply,
   type Look, type LookUp, type Verdict,
 } from "@/lib/line";
+import { MoveCheck } from "@/lib/moment-check";
+import { StockfishClient, type AnalysisSnapshot } from "@/lib/stockfish-client";
 import { settingIsValid } from "@/lib/sync/schema";
 import { applyFirstMove } from "@/lib/woodpecker";
 import real from "./fixtures/lines.json";
@@ -12,17 +15,17 @@ import { FakeStorage } from "./browser-stub";
 // Puzzles from the collection with what Stockfish said about the positions that matter.
 type Saved = Record<string, [number | null, number | null, string]>;
 const puzzle = (id: keyof typeof real.puzzles) => {
-  const { fen, solution, looks } = real.puzzles[id];
-  const saved = looks as unknown as Saved;
+  const { fen, solution, looks, longer: second = {} } = real.puzzles[id] as { fen: string; solution: string; looks: object; longer?: object };
   const asked: string[] = [];
-  const look: LookUp = async (at) => {
-    asked.push(at);
-    if (!saved[at]) throw new Error(`nothing saved about ${at}`);
+  const look: LookUp = async (at, longer) => {
+    asked.push(at + (longer ? " longer" : ""));
+    const saved = (longer ? second : looks) as Saved;
+    if (!saved[at]) throw new Error(`nothing saved about ${at}${longer ? ", longer" : ""}`);
     const [score, mate, pv] = saved[at];
     return { score, mate, pv: pv.split(" ") };
   };
   const moves = solution.split(" ");
-  return { fen, moves, asked, judge: (line: string[], eyes: LookUp = look) => judgeLine(fen, moves, line, eyes) };
+  return { fen, moves, asked, look, judge: (line: string[], eyes: LookUp = look) => judgeLine(fen, moves, line, eyes) };
 };
 /** For lines that need no engine: asking it would be a mistake. */
 const noNeed: LookUp = async (at) => { throw new Error(`asked about ${at}`); };
@@ -165,7 +168,33 @@ describe("the replies", () => {
     const line = ["c4c5", "d6e6", "c5b6"];
     const v = await judge(line);
     expect(v).toMatchObject({ is: "wrong", seen: 1, total: 5, better: ["b6c5", "d4c4", "d6e7", "c4c5"] });
-    expect(words(v, fen, line)).toMatch(/^After 40\.\.\.Ke6 your win chance is 9\d%\. After 40\.\.\.bxc5\+ it is 8\d%\.$/);
+    expect(words(v, fen, line)).toBe("After 40...Ke6 your win chance is 100%. After 40...bxc5+ it is 92%."); // the numbers of the longer look
+  });
+
+  it("is only called weaker after a longer look, and not when that disagrees", async () => {
+    const { judge, asked } = puzzle("0Udmi"); // both king moves lose: 94% and 84% at first, 97% and 93% after a longer look
+    expect(await judge(["d6e5", "b1b2"])).toMatchObject({ is: "more", seen: 2, asPuzzle: false });
+    expect(asked.map((a) => / longer$/.test(a))).toEqual([false, false, true, true]);
+    const clear = puzzle("03LjM");
+    await clear.judge(["c4c5", "d6c7"]);
+    expect(clear.asked.some((a) => / longer$/.test(a)), "as good at first sight: nothing to check").toBe(false);
+  });
+
+  it("nobody is told off when there is no longer look", async () => {
+    const { judge, look } = puzzle("0Udmi");
+    expect(await judge(["d6e5", "b1b2"], async (at, longer) => (longer ? null : look(at)))).toMatchObject({ is: "unsure", seen: 1 });
+  });
+
+  it("a mate is counted only when it is near, by the longer look", async () => {
+    const [near, far] = [puzzle("0449R"), puzzle("1l8W5")];
+    const [a, b] = [["h2h8", "g8f7", "h1f1", "d4f2"], ["e1f1", "e7e6"]];
+    expect(words(await near.judge(a), near.fen, a), "8 moves at first sight").toBe("31...Qf2 allows checkmate in 4. 31...Kg6 doesn't.");
+    const v = await far.judge(b);
+    expect(v.replies!.yours.mate).toBe(15);
+    expect(words(v, far.fen, b)).toBe("After 33...Re6 checkmate can't be stopped any more. After 33...Qe6 your win chance is 81%.");
+    expect(v.replies!.yours.pv.slice(0, 2), "the moves that show it").toEqual(["f1f5", "f8g8"]);
+    const mate = (n: number): Look => ({ score: null, mate: n, pv: [] });
+    expect(aboutReply({ yours: mate(2), best: mate(9) }, "A", "B")).toBe("A allows checkmate in 2. After B it takes a lot longer.");
   });
 
   it("one that gets mated sooner is weaker", async () => {
@@ -200,11 +229,98 @@ describe("the replies", () => {
     expect(weakerReply(cp(100), cp(300)), "better than the puzzle's").toBe(false);
     expect([weakerReply(mate(2), cp(1500)), weakerReply(mate(2), mate(3)), weakerReply(mate(3), mate(3)), weakerReply(mate(3), mate(2))]).toEqual([true, true, false, false]);
     expect(weakerReply(mate(7), mate(8)), "nobody counts that far").toBe(false);
+    expect([weakerReply(mate(13), cp(630)), weakerReply(mate(13), cp(400)), weakerReply(mate(4), cp(630))], "a far mate is a won position like others").toEqual([false, true, true]);
+    expect(weakerReply(mate(13), cp(630), 0, true), "but worth a longer look").toBe(true);
     expect([weakerReply(mate(2), mate(3), 1), weakerReply(mate(1), mate(3), 1)]).toEqual([false, true]);
   });
 });
 
+describe("a hint", () => {
+  const says = async (id: Parameters<typeof puzzle>[0], line: string[], eyes?: LookUp) => {
+    const { fen, moves, look } = puzzle(id);
+    const hint = await findHint(fen, moves, line, eyes ?? look);
+    return hint === null || hint === "complete" ? hint : [hintText(fen, hint, 1), hintText(fen, hint, 2)];
+  };
+
+  it("names the piece that starts the line, then the move", async () => {
+    expect(await says("03LjM", [], noNeed)).toEqual(["It starts with your pawn on c4.", "It starts with 40. c5+."]);
+    expect(await says("03LjM", ["d4e4"], noEngine), "also when the first move is wrong").toEqual(["It starts with your pawn on c4.", "It starts with 40. c5+."]);
+  });
+
+  it("goes on from what is entered already", async () => {
+    const next = ["Your next move is with your king on d4.", "After 40...bxc5+ your next move is 41. Kc4."];
+    expect(await says("03LjM", ["c4c5"], noNeed)).toEqual(next);
+    expect(await says("03LjM", ["c4c5", "b6c5"], noNeed)).toEqual(next);
+  });
+
+  it("points at the move where the line breaks", async () => {
+    expect(await says("05IS6", ["d8h4", "g2g3", "a8b8"])).toEqual([
+      "Look again at 13...Rb8. Better is a move with your knight on e4.", "Look again at 13...Rb8. Better is 13...Nxg3.",
+    ]);
+    expect(await says("03LjM", ["c4c5", "d6e6", "c5b6"])).toEqual([
+      "Look again at 40...Ke6. There is a better defense.", "Look again at 40...Ke6. 40...bxc5+ is the better defense.",
+    ]);
+  });
+
+  it("comes from the engine once the line has left the puzzle's", async () => {
+    expect(await says("03LjM", ["c4c5", "d6c7"])).toEqual(["Your next move is with your pawn on c5.", "After 40...Kc7 your next move is 41. cxb6+."]);
+    expect(await says("03LjM", ["c4c5", "d6c7", "c5b6"])).toEqual(["Your next move is with your king on d4.", "After 41...Kxb6 your next move is 42. Kc4."]);
+  });
+
+  it("is not given when there is nothing left to find, or no engine to ask", async () => {
+    const { moves } = puzzle("03LjM");
+    expect(await says("03LjM", moves, noNeed)).toBe("complete");
+    expect(await says("03LjM", ["c4c5", "d6c7"], noEngine)).toBeNull();
+  });
+
+  it("goes away once its move is in the line, or the line starts over", async () => {
+    const { fen, moves, look } = puzzle("03LjM");
+    const next = await findHint(fen, moves, ["c4c5", "b6c5"], look) as Exclude<Awaited<ReturnType<typeof findHint>>, null | "complete">;
+    expect([["c4c5", "b6c5"], ["c4c5", "b6c5", "d4d3"], ["c4c5"]].map((l) => hintFits(next, l)), "it still helps").toEqual([true, true, true]);
+    expect([["c4c5", "b6c5", "d4c4"], [], ["c4c5", "d6c7"]].map((l) => hintFits(next, l))).toEqual([false, false, false]);
+    const reply = { before: ["c4c5"], move: "b6c5", instead: "d6e6" };
+    expect([["c4c5", "d6e6"], ["c4c5"], ["c4c5", "b6c5"], []].map((l) => hintFits(reply, l))).toEqual([true, true, false, false]);
+    expect([hintFits({ before: [], move: "c4c5" }, []), hintFits({ before: [], move: "c4c5" }, ["c4c5"])]).toEqual([true, false]);
+  });
+});
+
 describe("the engine", () => {
+  it("answers one question at a time, each with its own answer", async () => {
+    const running: Array<(lines: Map<number, AnalysisSnapshot>) => void> = [];
+    vi.spyOn(StockfishClient.prototype, "init").mockResolvedValue();
+    const search = vi.spyOn(StockfishClient.prototype, "analyzeFen").mockImplementation(() => new Promise((resolve) => { running.push(resolve); }));
+    const check = new MoveCheck();
+    const line = (score: number) => new Map([[1, { depth: 18, multipv: 1, score, mate: null, pv: ["e2e4"] }]]);
+    const [a, b] = [check.look("first"), check.look("second", true)];
+    await vi.waitFor(() => expect(running).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(search, "the second waits").toHaveBeenCalledTimes(1);
+    running[0](line(10));
+    expect((await a)?.score).toBe(10);
+    await vi.waitFor(() => expect(running).toHaveLength(2));
+    running[1](line(20));
+    expect((await b)?.score).toBe(20);
+    expect(search.mock.calls.map(([fen, , ms]) => [fen, ms])).toEqual([["first", 1500], ["second", 3000]]);
+
+    // Let go in the middle of a search: nobody waits for it, and the next question gets a new engine.
+    const c = check.look("third");
+    await vi.waitFor(() => expect(running).toHaveLength(3));
+    check.dispose();
+    const d = check.look("fourth");
+    expect(await c).toBeNull();
+    await vi.waitFor(() => expect(running).toHaveLength(4));
+    running[3](line(40));
+    expect((await d)?.score).toBe(40);
+    vi.restoreAllMocks();
+  });
+
+  it("does not look again when a longer look is known", async () => {
+    const asked: Array<boolean | undefined> = [];
+    const look = remembering(async (_, longer) => { asked.push(longer); return { score: longer ? 2 : 1, mate: null, pv: [] }; });
+    expect([(await look("x"))?.score, (await look("x", true))?.score, (await look("x"))?.score, (await look("x", true))?.score]).toEqual([1, 2, 2, 2]);
+    expect(asked).toEqual([false, true]);
+  });
+
   it("is asked about every position only once", async () => {
     const { judge, asked } = puzzle("03LjM");
     const saved = puzzle("03LjM");

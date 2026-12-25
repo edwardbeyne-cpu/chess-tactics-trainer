@@ -91,8 +91,8 @@ export interface Look {
   mate: number | null;
   pv: string[];
 }
-/** Null when the engine can't say. */
-export type LookUp = (fen: string) => Promise<Look | null>;
+/** Null when the engine can't say. `longer`: take twice the time, a player is about to be told off. */
+export type LookUp = (fen: string, longer?: boolean) => Promise<Look | null>;
 
 export interface Verdict {
   /**
@@ -123,19 +123,29 @@ const WEAKER = 8;
 const WEAKER_CP = 150;
 /** Longer mates are hard to see for a player, and the engine doesn't always find the shortest. */
 const MATE_IN_SIGHT = 3;
+/** A longer mate isn't named: there is often a shorter one, and nobody counts that far. */
+const MATE_TO_NAME = 5;
+/** So it counts like being this far ahead: won, but no more than other won positions. */
+const FAR_MATE_CP = 1000;
 const BETTER_PLIES = 7;
 
 const mates = (l: Look) => l.mate !== null && l.mate > 0;
+const matesSoon = (l: Look) => mates(l) && l.mate! <= MATE_IN_SIGHT;
 const centipawns = (l: Look) => (l.mate === null ? l.score ?? 0 : l.mate > 0 ? 10_000 : -10_000);
+
+const plainly = (l: Look): Look =>
+  l.mate !== null && Math.abs(l.mate) > MATE_TO_NAME ? { ...l, mate: null, score: Math.sign(l.mate) * FAR_MATE_CP } : l;
 
 /**
  * Whether the opponent has a clearly better defense than the one the player
  * saw. Both from the player's side, who is to move. `delay`: how many moves the
- * best one only puts off the mate, see onlyDelays().
+ * best one only puts off the mate, see onlyDelays(). `short`: after a short look,
+ * when a far mate can still turn out to be near, so it counts in full.
  */
-export function weakerReply(yours: Look, best: Look, delay = 0): boolean {
-  if (mates(yours) && yours.mate! <= MATE_IN_SIGHT) return !mates(best) || yours.mate! < best.mate! - delay;
-  return winChance(yours) - winChance(best) >= WEAKER && centipawns(yours) - centipawns(best) >= WEAKER_CP;
+export function weakerReply(yours: Look, best: Look, delay = 0, short = false): boolean {
+  if (matesSoon(yours)) return !mates(best) || yours.mate! < best.mate! - delay;
+  const [a, b] = short ? [yours, best] : [plainly(yours), plainly(best)];
+  return winChance(a) - winChance(b) >= WEAKER && centipawns(a) - centipawns(b) >= WEAKER_CP;
 }
 
 /** A piece thrown in the way of a check, only to be taken there. It makes a mate longer and saves nothing. */
@@ -187,9 +197,9 @@ export async function judgeLine(fen: string, solution: string[], line: string[],
   const matesInTheEnd = end.isCheckmate();
   const prize = matesInTheEnd ? 0 : won(start, end, us, solution.at(-1)!.slice(2, 4));
 
-  const see = async (at: string): Promise<Look | null> => {
+  const see = async (at: string, longer = false): Promise<Look | null> => {
     const over = overChance(at);
-    if (over === null) return look(at);
+    if (over === null) return look(at, longer);
     return over === 0 ? { score: null, mate: 0, pv: [] } : { score: 0, mate: null, pv: [] };
   };
   /** The player's win chance after a move of theirs. */
@@ -233,14 +243,20 @@ export async function judgeLine(fen: string, solution: string[], line: string[],
           if (yours === null || top === null) return puzzles ? verdict("wrong", i, better) : verdict(left % 2 === 0 ? "right" : "unsure", left % 2 === 0 ? i + 1 : left);
           if (yours < top - NEARLY) return verdict("wrong", i, better);
         } else {
-          const yours = next ? await see(c.fen()) : null;
-          const top = next && yours ? await see(next) : null;
-          if (!yours || !top) return verdict(left % 2 === 0 ? "right" : "unsure", left % 2 === 0 ? i + 1 : left);
-          // The puzzle's line is a longer look than the engine gets here.
-          const mateIn = puzzles && matesInTheEnd ? Math.min(mates(top) ? top.mate! : Infinity, (solution.length - i) / 2) : top.mate;
-          const strongest = { ...top, mate: mateIn };
+          const compare = async (longer: boolean): Promise<Verdict["replies"] | null> => {
+            const yours = next ? await see(c.fen(), longer) : null;
+            const top = next && yours ? await see(next, longer) : null;
+            if (!yours || !top) return null;
+            // The puzzle's line is a longer look than the engine gets here.
+            const mateIn = puzzles && matesInTheEnd ? Math.min(mates(top) ? top.mate! : Infinity, (solution.length - i) / 2) : top.mate;
+            return { yours, best: { ...top, mate: mateIn } };
+          };
           const delay = puzzles && onlyDelays(before, puzzles, solution[i + 1]) ? 1 : 0;
-          if (weakerReply(yours, strongest, delay)) return { ...verdict("wrong", i, better), replies: { yours, best: strongest } };
+          let replies = await compare(false);
+          // Far ahead, two short looks can differ by more than WEAKER. Only a mate that is near is certain.
+          if (replies && !matesSoon(replies.yours) && weakerReply(replies.yours, replies.best, delay, true)) replies = await compare(true);
+          if (!replies) return verdict(left % 2 === 0 ? "right" : "unsure", left % 2 === 0 ? i + 1 : left);
+          if (weakerReply(replies.yours, replies.best, delay)) return { ...verdict("wrong", i, better), replies };
         }
       }
     }
@@ -250,16 +266,66 @@ export async function judgeLine(fen: string, solution: string[], line: string[],
   return verdict("more", line.length);
 }
 
-/** Every position is looked at only once, also when the line is judged again with more moves. */
+/** Every position is looked at only once, also when the line is judged again with more moves. A longer look counts for both. */
 export function remembering(look: LookUp): LookUp {
-  const known = new Map<string, Look>();
-  return async (fen) => {
+  const known = new Map<string, { is: Look; longer: boolean }>();
+  return async (fen, longer = false) => {
     const saved = known.get(fen);
-    if (saved) return saved;
-    const found = await look(fen);
-    if (found) known.set(fen, found);
+    if (saved && (saved.longer || !longer)) return saved.is;
+    const found = await look(fen, longer);
+    if (found) known.set(fen, { is: found, longer });
     return found;
   };
+}
+
+// ── Help ────────────────────────────────────────────────────────────────────
+
+export interface Hint {
+  /** The line up to the move that is hinted at. It can be one reply longer than what was entered. */
+  before: string[];
+  move: string;
+  /** The move the player has there, when that is where the line breaks. */
+  instead?: string;
+}
+
+/**
+ * What a player who is stuck needs to see: the first move that is wrong, or
+ * else their next one. "complete" when there is nothing left to find, null when
+ * it takes an engine and there is none.
+ */
+export async function findHint(fen: string, solution: string[], line: string[], look: LookUp): Promise<Hint | "complete" | null> {
+  const found = await judgeLine(fen, solution, line, look);
+  if (found.is === "right") return "complete";
+  if (found.is === "unsure") return null;
+  if (found.is === "wrong") return found.better[0] ? { before: line.slice(0, found.seen), move: found.better[0], instead: line[found.seen] } : null;
+  if (found.asPuzzle) {
+    const next = line.length + (line.length % 2);
+    return { before: solution.slice(0, next), move: solution[next] };
+  }
+  const best = (await look(reached(fen, line).fen()))?.pv ?? [];
+  const [before, move] = line.length % 2 === 0 ? [line, best[0]] : [[...line, best[0]], best[1]];
+  return move ? { before, move } : null;
+}
+
+/** Whether a hint still says something: not once its move is in the line, or after the player went back or another way. */
+export function hintFits({ before, move, instead }: Hint, line: string[]): boolean {
+  const needed = instead ? before.length : before.length - 1;
+  return line.length >= needed && before.every((m, i) => i >= line.length || line[i] === m) && line[before.length] !== move;
+}
+
+/** The piece first, then the move. */
+export function hintText(fen: string, { before, move, instead }: Hint, level: 1 | 2): string {
+  const at = before.length;
+  const from = move.slice(0, 2);
+  const piece = `your ${PIECE_NAME[reached(fen, before).get(from as Square)!.type]} on ${from}`;
+  const name = nameAt(fen, [...before, move], at);
+  if (at === 0) return `It starts with ${level === 1 ? piece : name}.`;
+  if (instead) {
+    const again = `Look again at ${nameAt(fen, [...before, instead], at)}.`;
+    if (at % 2 === 1) return `${again} ${level === 1 ? "There is a better defense" : `${name} is the better defense`}.`;
+    return `${again} Better is ${level === 1 ? `a move with ${piece}` : name}.`;
+  }
+  return level === 1 ? `Your next move is with ${piece}.` : `After ${nameAt(fen, before, at - 1)} your next move is ${name}.`;
 }
 
 // ── Words ───────────────────────────────────────────────────────────────────
@@ -269,10 +335,12 @@ export const nameAt = (fen: string, line: string[], i: number) => inWords(reache
 
 /** Why the reply that the player expected isn't the one to expect. `yours` and `best` are their names. */
 export function aboutReply({ yours: after, best: strongest }: NonNullable<Verdict["replies"]>, yours: string, best: string): string {
-  const inMoves = (n: number) => `checkmate${n > 1 ? ` in ${n}` : ""}`;
-  if (mates(after) && mates(strongest)) return `${yours} allows ${inMoves(after.mate!)}. After ${best} it takes ${strongest.mate} moves.`;
-  if (mates(after)) return `${yours} allows ${inMoves(after.mate!)}. ${best} doesn't.`;
-  return `After ${yours} your win chance is ${Math.round(winChance(after))}%. After ${best} it is ${Math.round(winChance(strongest))}%.`;
+  const chance = (l: Look) => `${Math.round(winChance(l))}%`;
+  if (!mates(after)) return `After ${yours} your win chance is ${chance(after)}. After ${best} it is ${chance(strongest)}.`;
+  if (after.mate! > MATE_TO_NAME) return `After ${yours} checkmate can't be stopped any more. After ${best} your win chance is ${chance(strongest)}.`;
+  const allows = `${yours} allows checkmate${after.mate! > 1 ? ` in ${after.mate}` : ""}.`;
+  if (!mates(strongest)) return `${allows} ${best} doesn't.`;
+  return `${allows} After ${best} it takes ${strongest.mate! > MATE_TO_NAME ? "a lot longer" : `${strongest.mate} moves`}.`;
 }
 
 // ── A line that isn't finished ──────────────────────────────────────────────

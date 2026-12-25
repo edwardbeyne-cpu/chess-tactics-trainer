@@ -14,8 +14,8 @@ import { replay, type Step } from "@/components/StockfishAnalysis";
 import { useBoardSize } from "@/components/TacticBoard";
 import { drillType } from "@/lib/drills";
 import {
-  aboutReply, cantPick, enterMove, enterTyped, isOver, judgeLine, loadDraft, nameAt, picksAnother, PIECE_NAME, reached, remembering, saveDraft, sideName,
-  type Entered, type LookUp, type Verdict,
+  aboutReply, cantPick, enterMove, enterTyped, findHint, hintFits, hintText, isOver, judgeLine, loadDraft, nameAt, picksAnother, PIECE_NAME, reached,
+  remembering, saveDraft, sideName, type Entered, type Hint, type LookUp, type Verdict,
 } from "@/lib/line";
 import type { WoodpeckerPuzzle } from "@/lib/woodpecker";
 
@@ -25,7 +25,7 @@ export type LineStage = "thinking" | "checking" | "playing" | "summary";
 type Puzzle = Pick<WoodpeckerPuzzle, "id" | "fen" | "solution" | "rating" | "theme">;
 type Help = "hint" | "answer" | null;
 
-/** The buttons ignore a tap this soon after the puzzle came up: it was meant for the button that was there before. */
+/** Asking for help ignores a tap this soon after the puzzle or a hint came up: it was meant for what was there before. */
 const TOO_SOON_MS = 700;
 /** Without an answer by then, the player is told that the line is being checked. */
 const NOTICEABLE_MS = 150;
@@ -68,7 +68,7 @@ function Beside({ board, children }: { board: (width: number) => React.ReactNode
     <div style={{ display: "flex", flexDirection: isDesktop ? "row-reverse" : "column", alignItems: isDesktop ? "flex-start" : "center", justifyContent: "center", gap: isDesktop ? "1rem" : "0.6rem", width: "100%", overflow: "hidden" }}>
       {/* On wide screens the column gets some of the empty space next to it. */}
       <style>{`@media (max-width: 900px) { .line-side { padding-left: 0.5rem !important; } } @media (min-width: 1240px) { .line-side { width: 290px !important; margin-left: -70px; } } @media (min-width: 1700px) { .line-side { width: 255px !important; margin-left: -35px; } }`}</style>
-      {/* The file letters stick out on the right, which would widen the page on a phone. */}
+      {/* The row of file letters is a little lower than the board. */}
       <div style={{ width: boardWidth, height: boardWidth, overflow: "hidden", flexShrink: 0, position: "relative" }}>{board(boardWidth)}</div>
       <div className={isDesktop ? "line-side" : undefined} style={{ width: isDesktop ? "220px" : "100%", flexShrink: 0, padding: isDesktop ? 0 : "0 0.9rem", boxSizing: "border-box" }}>{children(isDesktop)}</div>
     </div>
@@ -125,14 +125,13 @@ function Entering({ puzzle, ratingLabel, look, onResult, onStage, onDone }: {
   const [status, setStatus] = useState<{ tone: "good" | "bad" | "quiet"; text: string } | null>(
     () => (draft?.line.length ? { tone: "quiet", text: "Your line is still here. Go on from there." } : null)
   );
-  const [known, setKnown] = useState(0); // this many moves of the puzzle were confirmed as right
-  const [hint, setHint] = useState<{ at: number; level: 1 | 2 } | null>(null);
+  const [hint, setHint] = useState<(Hint & { level: 1 | 2 }) | null>(null);
   const [checking, setChecking] = useState(false);
   const [flash, setFlash] = useState<string | null>(null);
   const [intro, setIntro] = useState(() => !introSeen());
   const usedHint = useRef(draft?.hint ?? false);
-  const upSince = useRef(0);
-  const asked = useRef<object | null>(null); // stands for the line being judged
+  const upSince = useRef(0); // the puzzle, or the last hint
+  const asked = useRef<object | null>(null); // stands for the question the engine is working on
   const [eyes] = useState(() => remembering(look));
   useEffect(() => { upSince.current = performance.now(); return () => { asked.current = null; }; }, []);
   useEffect(() => {
@@ -160,8 +159,8 @@ function Entering({ puzzle, ratingLabel, look, onResult, onStage, onDone }: {
     setFlash(entered.move);
   }
 
-  /** Judges `moves`. The answer is dropped when the player has left in the meantime. */
-  async function judge(moves: string[]): Promise<Verdict | null> {
+  /** Waits for what may take the engine. Undefined when the player has left in the meantime: then the engine is free for the next puzzle. */
+  async function wait<T>(work: (ask: LookUp) => Promise<T>): Promise<T | undefined> {
     const own = {};
     asked.current = own;
     const slow = setTimeout(() => {
@@ -169,12 +168,12 @@ function Entering({ puzzle, ratingLabel, look, onResult, onStage, onDone }: {
       setChecking(true);
       onStage("checking");
     }, NOTICEABLE_MS);
-    const verdict = await judgeLine(fen, solution, moves, eyes);
+    const answer = await work(async (at, longer) => (asked.current === own ? eyes(at, longer) : null));
     clearTimeout(slow);
-    if (asked.current !== own) return null;
+    if (asked.current !== own) return undefined;
     asked.current = null;
     setChecking(false);
-    return verdict;
+    return answer;
   }
   function close(moves: string[], verdict: Verdict | null, help: Help) {
     rememberIntro(); // it has done its work
@@ -184,16 +183,14 @@ function Entering({ puzzle, ratingLabel, look, onResult, onStage, onDone }: {
 
   async function submit() {
     if (asked.current || line.length === 0) return;
-    const verdict = await judge(line);
+    const verdict = await wait((ask) => judgeLine(fen, solution, line, ask));
     if (!verdict) return;
     if (verdict.is === "more") {
       onStage("thinking");
-      if (verdict.asPuzzle) setKnown(verdict.seen);
       setStatus({ tone: "good", text: "Right so far. It goes on." });
     } else if (verdict.is === "unsure") {
       onStage("thinking");
       const next = solution.slice(0, verdict.seen + 1);
-      setKnown(next.length);
       change(next, { tone: "quiet", text: `The chess engine isn't running, so ${nameAt(fen, line, verdict.seen)} can't be checked. In the puzzle it goes on with ${nameAt(fen, next, verdict.seen)}. Go on from there.` });
     } else {
       const right = verdict.is === "right";
@@ -202,35 +199,40 @@ function Entering({ puzzle, ratingLabel, look, onResult, onStage, onDone }: {
     }
   }
 
-  const nextOwn = known + (known % 2); // the player's next move that isn't confirmed yet
-  const level = hint?.at === nextOwn ? hint.level : 0;
+  const shownHint = hint && hintFits(hint, line) ? hint : null;
   const tooSoon = () => performance.now() - upSince.current < TOO_SOON_MS;
-  function takeHint() {
+  async function takeHint() {
     if (asked.current || tooSoon()) return;
+    let next: typeof hint = shownHint && { ...shownHint, level: 2 };
+    if (!next) {
+      const found = await wait((ask) => findHint(fen, solution, line, ask));
+      if (found === undefined) return;
+      onStage("thinking");
+      if (found === null || found === "complete") { // nothing was given away
+        setStatus({ tone: "quiet", text: found ? "There is nothing to add. Press “That's my line”." : "The chess engine isn't running, so there is no hint for this line." });
+        return;
+      }
+      next = { ...found, level: 1 };
+    }
+    upSince.current = performance.now();
     usedHint.current = true;
-    setHint({ at: nextOwn, level: level === 0 ? 1 : 2 });
+    setHint(next);
     saveDraft({ id: puzzle.id, line, hint: true });
   }
   async function showAnswer() {
     if (asked.current || tooSoon()) return;
     onResult(false, { lookedUp: true }); // at once: nobody gets out of it by leaving now
-    const verdict = line.length > 0 ? await judge(line) : null;
-    if (line.length > 0 && !verdict) return;
+    const verdict = line.length > 0 ? await wait((ask) => judgeLine(fen, solution, line, ask)) : null;
+    if (verdict === undefined) return;
     close(line, verdict?.is === "unsure" ? null : verdict, "answer");
   }
 
-  const hinted = hint && solution[hint.at];
-  const hintText = hint && hinted && (() => {
-    const from = hinted.slice(0, 2);
-    const piece = reached(fen, solution.slice(0, hint.at)).get(from as Parameters<ReturnType<typeof reached>["get"]>[0]);
-    const what = hint.level === 1 ? `your ${PIECE_NAME[piece!.type]} on ${from}` : nameAt(fen, solution, hint.at);
-    return hint.at === 0 ? `It starts with ${what}.` : `Your next move is ${hint.level === 1 ? "with " : ""}${what}.`;
-  })();
   const arrows = useMemo(() => {
     if (flash) return [arrow(flash, "blue")];
-    if (!hint || !hinted) return undefined;
-    return hint.level === 2 ? [arrow(hinted, "yellow")] : [arrow(hinted.slice(0, 2).repeat(2), "yellow")];
-  }, [flash, hint, hinted]);
+    if (!shownHint) return undefined;
+    if (shownHint.level === 2) return [arrow(shownHint.move, "yellow")];
+    return shownHint.before.length % 2 === 0 ? [arrow(shownHint.move.slice(0, 2).repeat(2), "yellow")] : undefined;
+  }, [flash, shownHint]);
 
   const last = line.at(-1);
   const their = line.length % 2 === 1; // the opponent's move is next
@@ -266,14 +268,19 @@ function Entering({ puzzle, ratingLabel, look, onResult, onStage, onDone }: {
               <div role="status" style={{ fontSize: "0.88rem", lineHeight: 1.45, color: checking ? GRAY : status ? tone[status.tone] : GRAY, fontWeight: status && !checking ? 600 : 400 }}>
                 {checking ? "Checking your line…" : status?.text ?? prompt}
               </div>
-              {hintText && <div style={{ color: AMBER, fontSize: "0.88rem", lineHeight: 1.45 }}>Hint: {hintText}</div>}
+              {shownHint && <div style={{ color: AMBER, fontSize: "0.88rem", lineHeight: 1.45 }}>Hint: {hintText(fen, shownHint, shownHint.level)}</div>}
             </div>
             <TypeLine onType={(text) => { const entered = enterTyped(fen, line, text); enter(entered); return !("problem" in entered); }} />
             <button disabled={line.length === 0 || checking} onClick={() => void submit()} style={{ ...PRIMARY, padding: "0.7rem 1rem", ...off(line.length === 0 || checking) }}>That&apos;s my line</button>
             <div style={{ display: isDesktop ? "grid" : "flex", flexWrap: "wrap", gridTemplateColumns: "1fr 1fr", gap: "0.45rem" }}>
               <button disabled={line.length === 0 || checking} onClick={() => change(line.slice(0, -1))} style={{ ...small, ...off(line.length === 0 || checking) }}>Take back</button>
               <button disabled={line.length === 0 || checking} onClick={() => change([])} style={{ ...small, ...off(line.length === 0 || checking) }}>Start over</button>
-              <button disabled={checking || level === 2} onClick={takeHint} style={{ ...small, ...(level > 0 && { color: AMBER, borderColor: "#b45309" }), ...off(checking || level === 2) }}>{level === 1 ? "The move" : "Hint"}</button>
+              <button disabled={checking || shownHint?.level === 2} aria-label={shownHint?.level === 1 ? "The move" : "Hint"} onClick={() => void takeHint()} style={{ ...small, ...(shownHint && { color: AMBER, borderColor: "#b45309" }), ...off(checking || shownHint?.level === 2) }}>
+                {/* As wide as the longer word all the time, or the row would shift and a second tap would hit "Answer". */}
+                <span style={{ display: "grid" }}>
+                  {["Hint", isDesktop ? "The move" : "Move"].map((word, i) => <span key={word} style={{ gridArea: "1 / 1", visibility: (shownHint?.level === 1) === (i === 1) ? "visible" : "hidden" }}>{word}</span>)}
+                </span>
+              </button>
               <button disabled={checking} aria-label="Show answer" onClick={() => void showAnswer()} style={{ ...small, ...off(checking) }}>{isDesktop ? "Show answer" : "Answer"}</button>
             </div>
             <div style={{ display: "flex", justifyContent: "space-between", gap: "0.6rem", color: DIM, fontSize: "0.8rem" }}>
@@ -398,6 +405,9 @@ const START_MS = 450;
 /** The last move stays a moment longer. */
 const LAST_MS = 1100;
 
+/** How many moves are shown after a reply that was too weak. */
+const GOES_ON = 7;
+
 type Row = "yours" | "right" | "reply" | "better";
 
 function Summary({ puzzle, line, verdict, help, onStage, onStudy, onTry, onNext }: {
@@ -420,7 +430,8 @@ function Summary({ puzzle, line, verdict, help, onStage, onStudy, onTry, onNext 
   const better = useMemo(() => (wrong && !wrong.asPuzzle ? replay(breaksAt, wrong.better) : []), [breaksAt, wrong]);
   const why = useWhy(breaksAt, wrong && ownMove && !wrong.repeats ? line[wrong.seen] : undefined);
   const afterWrong = wrong ? yours[wrong.seen]?.fen ?? breaksAt : fen;
-  const reply = useMemo(() => (why ? replay(afterWrong, why.reply) : []), [why, afterWrong]);
+  /** What follows the wrong move: the opponent's answer to the player's, or how the player wins against a weak reply. */
+  const reply = useMemo(() => replay(afterWrong, why ? why.reply : wrong?.replies?.yours.pv.slice(0, GOES_ON) ?? []), [why, wrong, afterWrong]);
 
   // First the board plays it: the line up to where it breaks, or the whole of it.
   const show = useMemo(() => (wrong ? yours.slice(0, wrong.seen + 1) : right ? yours : answer), [wrong, right, yours, answer]);
@@ -462,6 +473,13 @@ function Summary({ puzzle, line, verdict, help, onStage, onStudy, onTry, onNext 
     : verdict ? `You had the first ${verdict.seen === 1 ? "move" : `${verdict.seen} moves`} right` : `The line has ${total} moves`;
   const name = wrong && nameAt(fen, line, wrong.seen);
   const best = wrong?.better[0] ? nameAt(breaksAt, wrong.better, 0) : null;
+  const goesOn = (
+    <div style={{ marginTop: "0.45rem" }}>
+      <div style={NOTE}>How it goes on{!ownMove && ` after ${name}`}</div>
+      {ownMove && why === null ? <div style={{ ...NOTE, fontSize: "0.9rem", lineHeight: 1.7 }}>Checking…</div>
+        : <Moves fen={afterWrong} steps={reply} color={() => RED} active={active("reply")} onPick={pick("reply", reply)} />}
+    </div>
+  );
   const samePuzzle = right !== null && right.asPuzzle && right.seen === total;
 
   return (
@@ -493,19 +511,15 @@ function Summary({ puzzle, line, verdict, help, onStage, onStudy, onTry, onNext 
                   {wrong.repeats && <div style={PROSE}>That leads back to a position you already had. You are still winning there, but not with this move.</div>}
                   {why === false && !wrong.repeats && <div style={PROSE}>The chess engine isn&apos;t running, so only the puzzle&apos;s own moves count here.</div>}
                   {why && <div style={PROSE}>Win chance {why.before}% to {why.after}%.{why.what ? ` ${why.what}` : ""}</div>}
-                  {!wrong.repeats && (why === null || reply.length > 0) && (
-                    <div style={{ marginTop: "0.45rem" }}>
-                      <div style={NOTE}>How it goes on</div>
-                      {why === null ? <div style={{ ...NOTE, fontSize: "0.9rem", lineHeight: 1.7 }}>Checking…</div> : <Moves fen={afterWrong} steps={reply} color={() => RED} active={active("reply")} onPick={pick("reply", reply)} />}
-                    </div>
-                  )}
+                  {!wrong.repeats && (why === null || reply.length > 0) && goesOn}
                 </div>
               )}
               {wrong && !ownMove && best && (
                 <div>
                   <div style={{ color: BRIGHT, fontWeight: 700 }}>You expected {name}. {best} is the better defense.</div>
                   {wrong.replies && <div style={PROSE}>{aboutReply(wrong.replies, name!, best)}</div>}
-                  <div style={{ ...PROSE, marginTop: "0.3rem" }}>In a game you get the best reply, so look for it before you play your move.</div>
+                  {reply.length > 0 && goesOn}
+                  <div style={{ ...PROSE, marginTop: "0.45rem" }}>In a game you get the best reply, so look for it before you play your move.</div>
                 </div>
               )}
               {better.length > 0 && (
