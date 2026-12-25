@@ -1391,6 +1391,7 @@ function CustomPuzzleSolver({
 
   // Track if we've advanced to next puzzle already
   const advancedRef = useRef(false);
+  const scoredRef = useRef(false); // the first result counts, a retry is practice
   const startedAtRef = useRef(Date.now());
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const nextRef = useRef(onNext); // the result changes onNext before the timer runs
@@ -1419,8 +1420,10 @@ function CustomPuzzleSolver({
   }, []);
 
   const handleResult = useCallback((correct: boolean, opts?: { usedHint?: boolean }) => {
-    const solveTimeMs = Date.now() - startedAtRef.current;
-    onResult(puzzleId, correct, solveTimeMs);
+    if (!scoredRef.current) {
+      scoredRef.current = true;
+      onResult(puzzleId, correct, Date.now() - startedAtRef.current);
+    }
     // A solve moves on by itself, also one with a hint. A miss waits for the player.
     if (correct || opts?.usedHint) {
       if (timerRef.current) clearTimeout(timerRef.current);
