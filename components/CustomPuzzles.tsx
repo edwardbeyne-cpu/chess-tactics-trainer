@@ -36,6 +36,9 @@ const CUSTOM_MASTERY_SET_KEY = "ctt_custom_mastery_set";
 
 const MAX_GAMES = 50;
 
+/** How long a solved position stays on the board before the next puzzle. */
+const ADVANCE_AFTER_MS = 1200;
+
 // Piece values for heuristic analysis
 const PIECE_VALUES: Record<string, number> = {
   p: 1, n: 3, b: 3, r: 5, q: 9, k: 100,
@@ -992,6 +995,7 @@ function CustomQueueTraining({ onBack }: { onBack: () => void }) {
   const [generatedPuzzles, setGeneratedPuzzles] = useState<GeneratedCustomPuzzle[]>([]);
   const [puzzleIds, setPuzzleIds] = useState<string[]>([]);
   const [currentPuzzleId, setCurrentPuzzleId] = useState<string | null>(null);
+  const [served, setServed] = useState(0); // a new board for every puzzle, also when the same one returns
   const [loaded, setLoaded] = useState(false);
   const [keepGoing, setKeepGoing] = useState(false);
   const [sessionSolved, setSessionSolved] = useState(0);
@@ -999,7 +1003,9 @@ function CustomQueueTraining({ onBack }: { onBack: () => void }) {
   const sessionSeenIdsRef = useRef<Set<string>>(new Set());
   const dailyGoal = getDailyTargetSettings().dailyGoal;
 
-  const chooseNextPuzzle = useCallback((progress: CustomMasteryProgress, seenIds: Set<string>, forceKeepGoing = keepGoing) => {
+  // Takes `pastGoal` from the caller: reading `keepGoing` here would run the
+  // loading effect below again, which takes the puzzle off the board.
+  const chooseNextPuzzle = useCallback((progress: CustomMasteryProgress, seenIds: Set<string>, pastGoal: boolean) => {
     const synced = syncDailySession(progress);
     const set = synced.currentSet;
     if (!set || set.puzzles.length === 0) {
@@ -1011,7 +1017,7 @@ function CustomQueueTraining({ onBack }: { onBack: () => void }) {
       return { progress: synced, nextId: null, phase: 'all_mastered' as const };
     }
 
-    if (!forceKeepGoing && synced.dailySessionCompleted >= dailyGoal) {
+    if (!pastGoal && synced.dailySessionCompleted >= dailyGoal) {
       return { progress: synced, nextId: null, phase: 'session_complete' as const };
     }
 
@@ -1023,7 +1029,7 @@ function CustomQueueTraining({ onBack }: { onBack: () => void }) {
     const next = set.puzzles[idx];
     seenIds.add(next.id);
     return { progress: synced, nextId: next.id, phase: 'active' as const };
-  }, [dailyGoal, keepGoing]);
+  }, [dailyGoal]);
 
   useEffect(() => {
     try {
@@ -1110,6 +1116,7 @@ function CustomQueueTraining({ onBack }: { onBack: () => void }) {
   }, []);
 
   const handleAdvance = useCallback(() => {
+    setServed((n) => n + 1);
     setMasteryProgress((prev) => {
       const { progress, nextId, phase } = chooseNextPuzzle(prev, sessionSeenIdsRef.current, keepGoing);
       if (phase === 'session_complete') {
@@ -1238,6 +1245,7 @@ function CustomQueueTraining({ onBack }: { onBack: () => void }) {
 
       {currentPuzzle ? (
         <CustomQueuePuzzleBoard
+          served={served}
           puzzleId={currentFallbackId}
           generatedPuzzle={currentGeneratedPuzzle}
           onNext={handleAdvance}
@@ -1253,6 +1261,7 @@ function CustomQueueTraining({ onBack }: { onBack: () => void }) {
 // ── Single puzzle board for custom queue (uses lichess cached puzzles) ──────
 
 function CustomQueuePuzzleBoard({
+  served,
   puzzleId,
   generatedPuzzle,
   onNext,
@@ -1260,6 +1269,8 @@ function CustomQueuePuzzleBoard({
   puzzleIndex,
   totalPuzzles,
 }: {
+  /** Goes up with every puzzle served. */
+  served: number;
   puzzleId?: string;
   generatedPuzzle?: GeneratedCustomPuzzle;
   onNext: () => void;
@@ -1276,15 +1287,17 @@ function CustomQueuePuzzleBoard({
     sourceGame?: number;
     sourceType?: 'generated';
   } | null>(generatedPuzzle ?? null);
+  const [onBoard, setOnBoard] = useState(served); // which serving `puzzle` belongs to
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  // The last board stays until the next puzzle is ready. An empty page in
+  // between would throw a phone that is scrolled down back to the top.
   useEffect(() => {
-    setLoading(true);
-    setError(null);
-
     if (generatedPuzzle) {
       setPuzzle(generatedPuzzle);
+      setOnBoard(served);
+      setError(null);
       setLoading(false);
       return;
     }
@@ -1304,12 +1317,14 @@ function CustomQueuePuzzleBoard({
       }
       if (found) {
         setPuzzle(found);
+        setOnBoard(served);
+        setError(null);
       } else {
         setError('Puzzle not found in local database.');
       }
       setLoading(false);
     });
-  }, [generatedPuzzle, puzzleId]);
+  }, [generatedPuzzle, puzzleId, served]);
 
   if (loading) return <div style={{ color: '#94a3b8', textAlign: 'center', padding: '2rem' }}>Loading puzzle...</div>;
   if (error || !puzzle) return (
@@ -1321,6 +1336,7 @@ function CustomQueuePuzzleBoard({
 
   return (
     <CustomPuzzleSolver
+      key={onBoard}
       fen={puzzle.fen}
       moves={puzzle.moves}
       rating={puzzle.rating}
@@ -1376,11 +1392,15 @@ function CustomPuzzleSolver({
   // Track if we've advanced to next puzzle already
   const advancedRef = useRef(false);
   const startedAtRef = useRef(Date.now());
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const nextRef = useRef(onNext); // the result changes onNext before the timer runs
 
   useEffect(() => {
     advancedRef.current = false;
     startedAtRef.current = Date.now();
   }, [puzzleId]);
+  useEffect(() => { nextRef.current = onNext; }, [onNext]);
+  useEffect(() => () => { if (timerRef.current) clearTimeout(timerRef.current); }, []);
 
   // Map to TacticBoard props
   const puzzleData: TacticBoardProps['puzzleData'] = {
@@ -1390,21 +1410,27 @@ function CustomPuzzleSolver({
     theme: firstTheme,
   };
 
-  const handleResult = useCallback((correct: boolean) => {
-    const solveTimeMs = Date.now() - startedAtRef.current;
-    onResult(puzzleId, correct, solveTimeMs);
-  }, [onResult, puzzleId]);
-
   const handleAdvance = useCallback(() => {
     // Only advance once
     if (!advancedRef.current) {
       advancedRef.current = true;
-      onNext();
+      nextRef.current();
     }
-  }, [onNext]);
+  }, []);
+
+  const handleResult = useCallback((correct: boolean, opts?: { usedHint?: boolean }) => {
+    const solveTimeMs = Date.now() - startedAtRef.current;
+    onResult(puzzleId, correct, solveTimeMs);
+    // A solve moves on by itself, also one with a hint. A miss waits for the player.
+    if (correct || opts?.usedHint) {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(handleAdvance, ADVANCE_AFTER_MS);
+    }
+  }, [onResult, puzzleId, handleAdvance]);
 
   const handleRetry = useCallback(() => {
     // TacticBoard's retry resets the puzzle; we don't advance
+    if (timerRef.current) clearTimeout(timerRef.current);
     advancedRef.current = false;
   }, []);
 
