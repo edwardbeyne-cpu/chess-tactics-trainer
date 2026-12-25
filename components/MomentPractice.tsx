@@ -214,7 +214,7 @@ function Playing({ item, session, title, check, onResult, onNext }: {
       setStoppedAt(Date.now());
       const back = score(false);
       const move = opts?.played?.[0];
-      const same = step === "move" && move === m.played.slice(0, 4);
+      const same = step === "move" && move?.slice(0, 4) === m.played.slice(0, 4);
       const name = move && moveName(step === "punish" ? afterMove! : m.fen, move);
       setMessage({ tone: "bad", text: `${same ? "That's what you played in the game." : name ? `${name} isn't it.` : "That's not it."} ${back}`.trim() });
       if (step === "move") goTo("answer");
@@ -260,7 +260,7 @@ function Playing({ item, session, title, check, onResult, onNext }: {
     : KIND_NAME[m.kind];
   const board = step === "punish" ? { fen: afterMove!, solution: [m.punish![0]] } : { fen: m.fen, solution: [m.good[0]] };
   // The stored reply answers the move of the game, not another one tried here.
-  const asInGame = step !== "punish" && (!tried || tried[0] === m.played.slice(0, 4));
+  const asInGame = step !== "punish" && (!tried || tried[0].slice(0, 4) === m.played.slice(0, 4));
   const over = missed || solved;
   const button = step === "answer" ? "Next" : !over ? "Show answer" : step === "punish" ? "Next question" : "See what happened";
   function press() {

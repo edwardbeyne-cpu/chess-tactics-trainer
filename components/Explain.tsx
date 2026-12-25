@@ -55,7 +55,10 @@ export default function Explain({ fen, solution, tried, theme, onTry, onStudy }:
     const right = tried?.slice(0, -1) ?? [];
     let position = fen;
     for (const uci of right) position = after(position, uci) ?? position;
-    return { fen: position, wrong: tried?.at(-1), better: solution.slice(right.length) };
+    // Tries saved by an earlier version don't say what a pawn became. The board always makes a queen.
+    const last = tried?.at(-1);
+    const wrong = last && !after(position, last) && after(position, `${last}q`) ? `${last}q` : last;
+    return { fen: position, wrong, better: solution.slice(right.length) };
   }, [fen, solution, tried]);
   const why = useWhy(at.fen, at.wrong);
   const lesson = drillType(theme);

@@ -628,7 +628,7 @@ export function TacticBoard({
         hasScoredRef.current = true;
         if (!resultCalledRef.current) {
           resultCalledRef.current = true;
-          onResult(false, { played: [...puzzleData.solution.slice(0, moveIndex), from + to] });
+          onResult(false, { played: [...puzzleData.solution.slice(0, moveIndex), playMove(fen, from, to)?.uci ?? from + to] });
         }
       }
       // Show CCT slide-up tip on first wrong move if tutorial not yet seen

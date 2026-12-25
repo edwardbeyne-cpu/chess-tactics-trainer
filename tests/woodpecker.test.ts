@@ -284,11 +284,64 @@ describe("missed puzzles", () => {
     const again = wp.loadStore();
     expect(missed(again)).toEqual([[0, 2, 2], [50, 1, 2], [51, 1, 2]]);
     const now = again.sets.find((s) => s.id === set.id)!;
-    expect(wp.summarize(now)).toMatchObject({ mastered: 50, missed: 2, slow: 0 });
+    expect(wp.summarize(now)).toMatchObject({ mastered: 50, missed: 1, fast: 1 });
     expect([now.puzzles[0].masteredAt, wp.unlockedBlocks(now), wp.nextIndex(now)]).toEqual([mastered.masteredAt, 2, 52]);
     const saved = storage.getItem("ctt_woodpecker");
     wp.loadStore();
     expect(storage.getItem("ctt_woodpecker")).toBe(saved); // settled after one time
+  });
+
+  it("still wait when a device on an older version solved them slowly meanwhile", async () => {
+    const { store, set, attempt } = await newSet();
+    attempt(0, { correct: false });
+    for (let i = 1; i < 50; i++) attempt(i);
+    // That version keeps the stage and the date, but saves the time.
+    Object.assign(set.puzzles[0], { attempts: 2, solves: 1, bestTimeMs: SLOW });
+    set.unlockedBlocks = 1;
+    wp.saveStore(store);
+    const again = wp.loadStore();
+    const now = again.sets.find((s) => s.id === set.id)!;
+    expect([wp.unlockedBlocks(now), wp.nextIndex(now), missed(again)]).toEqual([2, 50, [[0, 1, 3]]]);
+    passDays(3);
+    expect(wp.recordAttempt(again, { setId: set.id, index: 0, correct: true, usedHint: false, isRetry: false, solveTimeMs: FAST })).toMatchObject({ gotBack: true, status: "mastered" });
+  });
+
+  it("keep their result when a time limit is set and taken away again", async () => {
+    const { store, set, attempt } = await newSet();
+    wp.setMasteryRule(store, set.id, "anySolve");
+    attempt(0, { correct: false });
+    passDays(3);
+    expect(attempt(0, { solveTimeMs: 45_000 })).toMatchObject({ status: "mastered", gotBack: true });
+    wp.setMasteryRule(store, set.id, "under10s");
+    expect(wp.puzzleStatus(set.puzzles[0], "under10s")).not.toBe("mastered");
+    wp.setMasteryRule(store, set.id, "anySolve");
+    expect(set.puzzles[0]).toMatchObject({ bestTimeMs: 45_000 });
+    expect(wp.summarize(set).mastered).toBe(1);
+  });
+
+  it("are ready on the same day the list says so, also in another time zone", async () => {
+    const zone = process.env.TZ;
+    try {
+      for (const [from, to] of [["America/New_York", "America/Chicago"], ["America/New_York", "Europe/Paris"], ["Europe/Paris", "America/Los_Angeles"]]) {
+        process.env.TZ = from;
+        vi.setSystemTime(new Date(2026, 11, 21, 12));
+        storage.removeItem("ctt_woodpecker");
+        const { store, attempt } = await newSet();
+        attempt(0, { correct: false });
+        process.env.TZ = to;
+        let readyAfter = 0;
+        for (let hour = 0; hour < 110; hour++) {
+          vi.setSystemTime(Date.now() + 3_600_000);
+          const says = wp.daysUntil(wp.missedPuzzles(store, "speed")[0].dueAt) === 0;
+          expect(wp.nextMissed(store, "speed") !== null, `${from} to ${to}, hour ${hour}`).toBe(says);
+          if (says && !readyAfter) readyAfter = hour + 1;
+        }
+        expect(readyAfter, `${from} to ${to}`).toBeGreaterThan(48);
+        expect(readyAfter).toBeLessThan(85);
+      }
+    } finally {
+      if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone;
+    }
   });
 
   it("keep waiting when the time limit is changed", async () => {
@@ -475,7 +528,17 @@ describe("the player's level", () => {
     attempt(14);
     expect(now()).toMatchObject({ floor: 1100, ceiling: 1500, untried: 185 });
     wp.keepDifficulty(store, set.id);
-    expect(now()).toBeNull();
+    passDays(1);
+    for (let i = 15; i < 50; i++) attempt(i);
+    expect(wp.difficultyAdvice(store.sets.find((s) => s.id === set.id)!)).toBe("harder");
+    expect(now(), "turned down is turned down").toBeNull();
+  });
+
+  it("offers nothing that would not be harder", async () => {
+    appRating(2400, 0);
+    const { set } = await newSet();
+    rapid(2900);
+    expect([set.ratingCeiling, wp.levelOffer(set)]).toEqual([2550, null]);
   });
 });
 

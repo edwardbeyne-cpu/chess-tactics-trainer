@@ -627,12 +627,15 @@ export default function WoodpeckerTrainer() {
   const due = dueReviews(store, set.kind).length;
   const missed = missedPuzzles(store, set.kind);
   const missedDue = missed.filter((m) => daysUntil(m.dueAt) === 0).length;
+  const toStudyNow = missed.filter((m) => inDoneBlock(m) && daysUntil(m.dueAt) > 0).length;
   const rule = setRule(set);
   const sum = summarize(set);
   const openBlock = unlockedBlocks(set) - 1;
   const openSum = summarize(set, blockPuzzles(set, openBlock));
   const blockDone = (opened ?? 2) - 1;
   const doneSum = summarize(set, blockPuzzles(set, blockDone - 1));
+  const notMastered = doneSum.total - doneSum.mastered; // in a block that is done, those are on the Missed list
+  const inDoneBlock = (m: PuzzleRef) => m.setId === set.id && blockOf(m.index) === blockDone - 1;
   const upNext = nextUp(store, set);
   const isReview = current?.mode === "review" && puzzle !== null;
   const untimed = (puzzleSet ? setRule(puzzleSet) : rule) === "anySolve";
@@ -727,19 +730,19 @@ export default function WoodpeckerTrainer() {
       {milestone && (
         <div style={{ ...CARD, backgroundColor: "#0d2218", borderColor: "#4ade80", padding: "1.4rem 1.3rem" }}>
           <h1 style={{ color: "#4ade80", fontSize: "1.45rem", fontWeight: 800, margin: "0 0 0.35rem" }}>
-            {milestone === "set" ? `${setName(set)} complete` : `Block ${blockDone} ${doneSum.missed > 0 ? "done" : "mastered"}`}
+            {milestone === "set" ? `${setName(set)} complete` : `Block ${blockDone} ${notMastered > 0 ? "done" : "mastered"}`}
           </h1>
           <p style={{ color: "#cbd5e1", margin: "0 0 1rem", lineHeight: 1.55 }}>
             {milestone === "set"
-              ? `${sum.mastered} of ${sum.total} mastered${sum.missed > 0 ? `, ${sum.missed} on your Missed list` : ""}. Reviews keep coming back on schedule. Click any square to practice it.`
-              : `${doneSum.missed > 0 ? `${doneSum.mastered} mastered, ${doneSum.missed} on your Missed list. ` : ""}Block ${opened} is open: ${plural(openSum.total - openSum.mastered, "puzzle")} to master. The last block comes back for review from tomorrow.`}
+              ? `${sum.mastered} of ${sum.total} mastered${sum.mastered < sum.total ? `, ${sum.total - sum.mastered} on your Missed list` : ""}. Reviews keep coming back on schedule. Click any square to practice it.`
+              : `${notMastered > 0 ? `${doneSum.mastered} mastered, ${notMastered} on your Missed list. ` : ""}Block ${opened} is open: ${plural(openSum.total - openSum.mastered, "puzzle")} to master. The last block comes back for review from tomorrow.`}
           </p>
           {milestone === "block" ? (
             <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem", alignItems: "center" }}>
               <button style={PRIMARY} onClick={() => { endMissedRun(); setScreen("training"); advance(); }}>Start block {opened}</button>
-              {doneSum.missed > 0 && (
-                <button style={{ ...QUIET, padding: "0.8rem 1.1rem", fontSize: "0.92rem" }} onClick={() => startStudy((m) => m.setId === set.id && blockOf(m.index) === blockDone - 1)}>
-                  Study the {doneSum.missed === 1 ? "one" : doneSum.missed} you missed
+              {toStudyNow > 0 && (
+                <button style={{ ...QUIET, padding: "0.8rem 1.1rem", fontSize: "0.92rem" }} onClick={() => startStudy(inDoneBlock)}>
+                  Study the {toStudyNow === 1 ? "one" : toStudyNow} you missed
                 </button>
               )}
             </div>

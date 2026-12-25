@@ -168,7 +168,7 @@ function reconcile(store: WoodpeckerStore): WoodpeckerStore {
   let changed = false;
   for (const set of store.sets) {
     const rule = setRule(set);
-    for (const p of set.puzzles) if (moveToMissed(p, rule)) changed = true;
+    for (const p of set.puzzles) if (moveToMissed(p)) changed = true;
     if (!set.completedAt && set.puzzles.length > 0 && set.puzzles.every((p) => isDone(p, rule))) {
       set.completedAt = Date.now();
       changed = true;
@@ -208,9 +208,8 @@ function reconcile(store: WoodpeckerStore): WoodpeckerStore {
  * there the next day. Give those the wait they would get now. What was mastered
  * that way stays mastered, but is on the list.
  */
-function moveToMissed(p: WoodpeckerPuzzle, rule: MasteryRule): boolean {
+function moveToMissed(p: WoodpeckerPuzzle): boolean {
   if (missCount(p) === 0 || (p.reviewStage ?? 0) >= MISSED_STAGE) return false;
-  if (!isMastered(p, rule)) p.bestTimeMs = null;
   p.reviewStage = MISSED_STAGE;
   p.dueAt = Math.max(p.dueAt ?? 0, dayStart(MISSED_WAIT_DAYS, p.lastAttemptAt));
   return true;
@@ -289,9 +288,15 @@ function todayKey(): string {
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
 }
 
-/** Whole days from today to the day of `at`. */
-export function daysUntil(at: number): number {
-  return Math.max(0, Math.round((dayStart(0, at) - dayStart()) / 86_400_000));
+/**
+ * The day a due date stands for. It is saved as midnight, and midnight falls on
+ * another day one time zone further. Noon of that day does not.
+ */
+const dayOf = (dueAt: number): number => dayStart(0, dueAt + 43_200_000);
+
+/** Whole days from today to a due date. */
+export function daysUntil(dueAt: number): number {
+  return Math.max(0, Math.round((dayOf(dueAt) - dayStart()) / 86_400_000));
 }
 
 export function solvedToday(store: WoodpeckerStore): number {
@@ -334,9 +339,13 @@ export function inMissed(p: WoodpeckerPuzzle): boolean {
   return missCount(p) > 0 && (p.reviewStage ?? 0) <= MISSED_STAGE;
 }
 
-/** Missed: not in the practice cycle, but back on its date. */
+/**
+ * Missed: not in the practice cycle, but back on its date. Whatever its best
+ * time says: that can come from a device on an older version, or from before a
+ * change of the time limit.
+ */
 function waitsInMissed(p: WoodpeckerPuzzle): boolean {
-  return p.bestTimeMs === null && p.dueAt != null && inMissed(p);
+  return p.dueAt != null && inMissed(p);
 }
 
 /** Mastered, or waiting in "Missed". That is what blocks and sets ask for. */
@@ -378,7 +387,7 @@ export function setMasteryRule(store: WoodpeckerStore, setId: string, rule: Mast
     p.dueAt = null;
     p.reviewStage = 0;
     p.editedAt = set.ruleAt;
-    moveToMissed(p, rule);
+    moveToMissed(p);
   }
   unlockFinishedBlocks(set);
   scheduleBacklog(set);
@@ -439,7 +448,7 @@ function unlockFinishedBlocks(set: WoodpeckerSet): boolean {
 // ── Reviews ─────────────────────────────────────────────────────────────────
 
 export function isDue(p: WoodpeckerPuzzle, now = Date.now()): boolean {
-  return p.dueAt != null && p.dueAt <= now;
+  return p.dueAt != null && dayOf(p.dueAt) <= dayStart(0, now);
 }
 
 /** Passed every review: this one is learned. */
@@ -504,12 +513,10 @@ export function gotBackCount(store: WoodpeckerStore, kind: SetKind): number {
 /** Reviews falling on each of the next `days` days; overdue ones count today. */
 export function reviewForecast(store: WoodpeckerStore, days: number): number[] {
   const out = new Array<number>(days).fill(0);
-  const starts = Array.from({ length: days + 1 }, (_, i) => dayStart(i));
   for (const set of store.sets) {
     for (const p of set.puzzles) {
-      if (p.dueAt == null) continue;
-      const day = starts.findIndex((_, i) => i < days && p.dueAt! < starts[i + 1]);
-      if (day >= 0) out[day]++;
+      const day = p.dueAt == null ? days : daysUntil(p.dueAt);
+      if (day < days) out[day]++;
     }
   }
   return out;
@@ -1059,10 +1066,12 @@ export interface LevelOffer extends GameLevel {
 export function levelOffer(set: WoodpeckerSet): LevelOffer | null {
   const games = levelFromGames(getRatings());
   if (!games || set.kind !== "speed" || set.completedAt || set.ratingCeiling >= games.rating) return null;
+  // Turned down: see keepDifficulty(). After "Harder" or "Easier" the puzzles were swapped at that moment.
+  if (set.tunedAt && set.layoutAt !== undefined && set.layoutAt < set.tunedAt) return null;
   if (set.tunedAt && difficultyAdvice(set) !== "harder") return null;
   const goal = bandFor("speed", games.level, true);
   const untried = untriedSlots(set).length;
-  if (untried === 0) return null;
+  if (untried === 0 || goal.ceiling <= set.ratingCeiling) return null;
   const floor = Math.min(goal.floor, Math.max(set.ratingCeiling, roundTo50(games.level - CATCH_UP_BELOW)));
   return { ...games, floor, ceiling: goal.ceiling, untried };
 }
@@ -1079,7 +1088,8 @@ export function matchLevel(store: WoodpeckerStore, setId: string): Promise<numbe
 export function keepDifficulty(store: WoodpeckerStore, setId: string): void {
   const set = store.sets.find((s) => s.id === setId);
   if (!set) return;
-  set.tunedAt = laterThan(set.tunedAt);
+  set.tunedAt = laterThan(Math.max(set.tunedAt ?? 0, set.layoutAt ?? 0));
+  set.layoutAt ??= set.createdAt; // earlier than the choice, which is how levelOffer() knows it
   saveStore(store);
 }
 
