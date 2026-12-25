@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { installBrowser, type FakeStorage } from "./browser-stub";
 import { buildFullBackup, parseBackup, restoreBackup } from "@/lib/backup";
 import {
-  afterAttempt, afterSkip, countKinds, daysUntil, itemsOf, newSession, nextInSession, pickSession, standings, stateOf, type Session,
+  afterAttempt, countKinds, daysUntil, itemsOf, newSession, nextInSession, pickSession, standings, stateOf, type Session,
 } from "@/lib/moment-practice";
 import { loadAttempts, recordAttempt } from "@/lib/moment-log";
 import { describeGame, gameId, gameUrl, loadGames, momentId, MOMENTS_VERSION, saveGame, type CheckedGame } from "@/lib/moment-store";
@@ -118,15 +118,6 @@ describe("a session", () => {
   it("ends even when nothing is solved", () => {
     expect(run(["a", "b", "c"], () => false).served).toHaveLength(12);
     expect(run(["a"], () => true).served).toEqual(["a"]);
-  });
-
-  it("goes on without a skipped moment", () => {
-    let s = newSession(["a", "b", "c"]);
-    s = afterSkip(s, "a");
-    expect([s.size, nextInSession(s)]).toEqual([2, "b"]);
-    s = afterAttempt(s, "b", false);
-    s = afterSkip(s, "b");
-    expect([s.size, nextInSession(s)]).toEqual([2, "c"]);
   });
 });
 

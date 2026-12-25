@@ -370,8 +370,6 @@ export interface TacticBoardProps {
   onAnalyzeClick?: () => void;
   /** Leave out the "scan first" advice after each move. The scan buttons stay. */
   quiet?: boolean;
-  /** What happens to a missed puzzle. */
-  missedNote?: string;
   /** Other first moves that are right as well. */
   accept?: string[];
   /** Asked before a first move is called wrong. The board waits for the answer. */
@@ -388,7 +386,7 @@ export interface TacticBoardProps {
 
 export function TacticBoard({
   puzzleData, ratingLabel, onResult, onAdvance, onRetry, onCctUnlocked, showAnalysis = false, onAnalyzeClick, quiet = false,
-  missedNote = "It comes back until you've mastered it.", accept, checkMove, prompt, arrivedBy, nextLabel = "Next Puzzle", untimed = false,
+  accept, checkMove, prompt, arrivedBy, nextLabel = "Next Puzzle", untimed = false,
 }: TacticBoardProps) {
   const [fen, setFen] = useState(puzzleData.fen);
   const [moveIndex, setMoveIndex] = useState(0);
@@ -1028,7 +1026,7 @@ export function TacticBoard({
             <div style={{ color: "#ef4444", fontSize: "1.5rem", fontWeight: "900", marginBottom: "0.25rem" }}>✗</div>
             <div style={{ color: "#e2e8f0", fontSize: "1rem", fontWeight: "700", marginBottom: "0.15rem" }}>Missed this one</div>
             <div style={{ color: "#64748b", fontSize: "0.75rem", marginBottom: "1.25rem", textAlign: "center" }}>
-              {missedNote}
+              It comes back until you&apos;ve mastered it.
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem", width: "100%", maxWidth: "220px" }}>
               <button

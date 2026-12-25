@@ -9,7 +9,7 @@ import { Stopwatch } from "@/components/Stopwatch";
 import { TacticBoard, useBoardSize } from "@/components/TacticBoard";
 import { MoveCheck } from "@/lib/moment-check";
 import {
-  afterAttempt, afterSkip, daysUntil, newSession, nextInSession, standings, type Item, type Session,
+  afterAttempt, daysUntil, newSession, nextInSession, standings, type Item, type Session,
 } from "@/lib/moment-practice";
 import { loadAttempts, recordAttempt } from "@/lib/moment-log";
 import { gameUrl, type CheckedGame } from "@/lib/moment-store";
@@ -122,7 +122,7 @@ export function MomentPractice({ items, title, onAgain, onExit }: {
       {item && check ? (
         <Playing
           key={served} item={item} session={session} title={title} check={check} onResult={record}
-          onNext={() => serve(session)} onSkip={() => serve(afterSkip(session, item.id))}
+          onNext={() => serve(session)}
         />
       ) : item ? null : <Finished session={session} onAgain={onAgain} onExit={onExit} />}
     </div>
@@ -153,9 +153,9 @@ function Finished({ session, onAgain, onExit }: { session: Session; onAgain: (()
 type Step = "punish" | "move" | "answer";
 
 /** A new copy of this is mounted for every moment served. */
-function Playing({ item, session, title, check, onResult, onNext, onSkip }: {
+function Playing({ item, session, title, check, onResult, onNext }: {
   item: Item; session: Session; title: string; check: MoveCheck;
-  onResult: (id: string, clean: boolean, ms: number) => string; onNext: () => void; onSkip: () => void;
+  onResult: (id: string, clean: boolean, ms: number) => string; onNext: () => void;
 }) {
   const m = item.moment;
   // Both stay as they were when the moment was served; the result changes `session`.
@@ -169,6 +169,7 @@ function Playing({ item, session, title, check, onResult, onNext, onSkip }: {
   const [missed, setMissed] = useState(false);
   const [solved, setSolved] = useState(false); // the question on the board now
   const [shownAt, setShownAt] = useState(() => Date.now()); // when that question came up
+  const [leaving, setLeaving] = useState(false); // the answer comes up by itself in a moment
   const [studying, setStudying] = useState(false);
   const [tried, setTried] = useState<string[] | undefined>();
   const scored = useRef(false); // the first result counts, the rest is practice
@@ -183,13 +184,15 @@ function Playing({ item, session, title, check, onResult, onNext, onSkip }: {
     setShownAt(Date.now());
     setTried(undefined);
     setSolved(false);
+    setLeaving(false);
     if (next === "move") { setMessage(null); setStoppedAt(null); return; }
     setMessage((m) => (m?.tone === "quiet" ? null : m));
     setStoppedAt((t) => t ?? Date.now());
   };
-  const goSoon = (next: Step, ms: number) => {
+  const answerSoon = () => {
     if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => goTo(next), ms);
+    setLeaving(true);
+    timer.current = setTimeout(() => goTo("answer"), 900);
   };
   /** The first result of the moment. Later ones are practice. */
   const score = (clean: boolean): string => {
@@ -207,12 +210,15 @@ function Playing({ item, session, title, check, onResult, onNext, onSkip }: {
     if (!correct && !usedHint) {
       setStoppedAt(Date.now());
       const back = score(false);
-      const same = step === "move" && opts?.played?.[0] === m.played.slice(0, 4);
-      setMessage({ tone: "bad", text: `${same ? "That's what you played in the game." : "That's not it."} ${back}`.trim() });
+      const move = opts?.played?.[0];
+      const same = step === "move" && move === m.played.slice(0, 4);
+      const name = move && moveName(step === "punish" ? afterMove! : m.fen, move);
+      setMessage({ tone: "bad", text: `${same ? "That's what you played in the game." : name ? `${name} isn't it.` : "That's not it."} ${back}`.trim() });
+      if (step === "move") goTo("answer");
     } else if (step === "punish") {
       const back = clean ? "" : score(false);
       setMessage({ tone: clean ? "good" : "bad", text: clean ? "Right, that's the problem with it." : `That's the reply, with a hint. ${back}` });
-      goSoon("move", 1300);
+      // The second question waits for the player: a board that changes by itself looks like the next moment.
     } else {
       setStoppedAt(Date.now());
       const first = !scored.current;
@@ -221,7 +227,7 @@ function Playing({ item, session, title, check, onResult, onNext, onSkip }: {
       setMessage(clean
         ? { tone: "good", text: first ? `Right. ${back}`.trim() : `That's it. You'll see it again in ${again}.` }
         : { tone: "bad", text: `That's the move, with a hint. ${back}`.trim() });
-      goSoon("answer", 900);
+      answerSoon();
     }
   }
 
@@ -241,6 +247,7 @@ function Playing({ item, session, title, check, onResult, onNext, onSkip }: {
     if (checking.current) return;
     if (!scored.current) setMessage({ tone: "bad", text: `Studied before solving. ${score(false)}` }); // the panel shows the answer
     if (timer.current) clearTimeout(timer.current);
+    setLeaving(false);
     setStudying(true);
   }
 
@@ -253,13 +260,17 @@ function Playing({ item, session, title, check, onResult, onNext, onSkip }: {
   // The stored reply answers the move of the game, not another one tried here.
   const asInGame = step !== "punish" && (!tried || tried[0] === m.played.slice(0, 4));
   const over = missed || solved;
-  const button = step === "answer" ? "Next" : !over ? "Skip" : step === "punish" ? "Go on" : "Answer";
+  const button = step === "answer" ? "Next" : !over ? "Show answer" : step === "punish" ? "Next question" : "See what happened";
   function press() {
-    // A second click, meant for the button that was here before.
-    if (Date.now() - shownAt < 500) return;
+    // A click meant for the button that was here before, so that nobody misses the answer.
+    if (Date.now() - shownAt < 700) return;
     if (step === "answer") onNext();
     else if (over) goTo(step === "punish" ? "move" : "answer");
-    else if (!checking.current) onSkip();
+    else if (!checking.current) {
+      const back = score(false);
+      goTo("answer");
+      setMessage({ tone: "bad", text: `You looked it up. ${back}`.trim() });
+    }
   }
 
   return (
@@ -269,6 +280,7 @@ function Playing({ item, session, title, check, onResult, onNext, onSkip }: {
           <div style={{ minWidth: 0 }}>
             <div style={{ color: repeat ? "#fbbf24" : "#e2e8f0", fontWeight: 800, fontSize: "0.98rem" }}>
               {title} · {repeat ? "once more" : `${Math.min(number, session.size)} of ${session.size}`}
+              {m.punish && step !== "answer" && <span style={{ color: "#94a3b8", fontWeight: 600 }}> · question {step === "punish" ? 1 : 2} of 2</span>}
             </div>
             <div aria-live="polite" style={{
               fontSize: "0.86rem", fontWeight: message ? 600 : 400, lineHeight: 1.4,
@@ -279,12 +291,12 @@ function Playing({ item, session, title, check, onResult, onNext, onSkip }: {
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "0.7rem", flexShrink: 0 }}>
             <Stopwatch key={startedAt} startedAt={startedAt} stoppedAt={stoppedAt} untimed />
-            <button onClick={press} style={button === "Next" || button === "Go on" || solved ? { ...PRIMARY, padding: "0.55rem 1rem", fontSize: "0.9rem" } : QUIET}>{button}</button>
+            <button onClick={press} style={{ ...(step === "answer" || over ? { ...PRIMARY, padding: "0.55rem 1rem", fontSize: "0.9rem" } : QUIET), visibility: leaving ? "hidden" : "visible" }}>{button}</button>
           </div>
         </div>
         <p style={{ color: "#e2e8f0", fontSize: "1.05rem", fontWeight: 700, lineHeight: 1.4, margin: 0, padding: "0.1rem 0.9rem 0.8rem", textAlign: "center" }}>{question}</p>
         {step === "answer" ? (
-          <Answer item={item} color={color} onStudy={study} />
+          <Answer item={item} color={color} onStudy={study} onTry={() => { goTo("move"); setStartedAt(Date.now()); }} />
         ) : (
           <TacticBoard
             key={step}
@@ -294,7 +306,7 @@ function Playing({ item, session, title, check, onResult, onNext, onSkip }: {
             checkMove={checkMove}
             prompt=""
             arrivedBy={step === "punish" ? m.played : undefined}
-            nextLabel={step === "punish" ? "Go on" : "Show the answer"}
+            nextLabel={step === "punish" ? "Next question" : "See what happened"}
             onResult={handleResult}
             onAdvance={() => goTo(step === "punish" ? "move" : "answer")}
             onRetry={() => { setStartedAt(Date.now()); setStoppedAt(null); setMessage(null); }}
@@ -327,7 +339,7 @@ function Playing({ item, session, title, check, onResult, onNext, onSkip }: {
 
 const MOVES: React.CSSProperties = { fontWeight: 600, lineHeight: 1.6 };
 
-function Answer({ item, color, onStudy }: { item: Item; color: string; onStudy: () => void }) {
+function Answer({ item, color, onStudy, onTry }: { item: Item; color: string; onStudy: () => void; onTry: () => void }) {
   const { boardWidth, isDesktop } = useBoardSize();
   const m = item.moment;
   const lines = useMemo(() => {
@@ -370,6 +382,7 @@ function Answer({ item, color, onStudy }: { item: Item; color: string; onStudy: 
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "0.5rem 1rem" }}>
           <button style={QUIET} onClick={onStudy}>Study with engine</button>
+          <button style={QUIET} onClick={onTry}>Try it on the board</button>
           {item.game.id.includes("/") && (
             <a href={gameUrl(item.game)} target="_blank" rel="noreferrer" style={{ color: "#93c5fd", fontSize: "0.9rem" }}>Open the game</a>
           )}

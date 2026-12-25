@@ -62,7 +62,9 @@ Extra tools (Threat Detection, Custom Puzzles, Tools, Dashboard) are off the men
 ## Training rules
 - Mastered: a clean solve (no hint, not a retry) under 10 seconds. Calculation sets: any clean solve.
 - Reviews 1, 3, 7 and 21 days after mastering, served before new practice. A slow solve sends the puzzle back to practice. After the fourth review it is learned.
-- Missed area: a puzzle that was ever missed (hints count) is only settled by a solve after 3 days. Mastered in its block, it waits 3 days instead of 1. Missing a mastered one starts 3 days again and it is not practiced meanwhile. Blocks and sets don't wait for it. The number of misses is `attempts - solves`; nothing extra is saved.
+- Missed list: a missed puzzle (hints count) leaves the block, waits 3 days and only a solve after that counts. Trying it earlier or studying it starts the 3 days over (`early` in `recordAttempt()`, `markStudied()`). Blocks and sets don't wait for it. The number of misses is `attempts - solves`; nothing extra is saved. Drills work the same way, worked out from the log in `drillStats()`; a round never repeats a puzzle.
+- After every miss `Explain` takes the place of the board: what was played, what it cost, how it goes on, what was better. The engine part is worked out live (`lib/why.ts`). Study mode (`StudyMissed`) goes through the Missed list without a clock or a result.
+- `ctt_study` (`lib/study-log.ts`) keeps the last wrong moves and when a drill puzzle was studied. It stays on the device.
 - Opening the study panel before solving counts as a miss: it shows the answer.
 - Set 1 climbs from 250 below the level to 150 above it, in four blocks. Each later set starts 100 to 200 above the last one.
 - Set 1 is built after the game analysis finishes. Missed chances from later analyses replace untried puzzles in the current set.

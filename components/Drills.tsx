@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { TacticBoard } from "@/components/TacticBoard";
+import Explain from "@/components/Explain";
 import MissedCard, { inDays, type MissedItem } from "@/components/MissedCard";
 import StockfishAnalysis from "@/components/StockfishAnalysis";
 import StudyMissed, { type StudyItem } from "@/components/StudyMissed";
@@ -371,6 +372,7 @@ function Playing({ type, round, puzzle, onResult, onNext, onSkip }: {
   const [stoppedAt, setStoppedAt] = useState<number | null>(null);
   const [message, setMessage] = useState<{ good: boolean; text: string } | null>(null);
   const [studying, setStudying] = useState(false);
+  const [explaining, setExplaining] = useState(false); // after a miss, in place of the board
   const [tried, setTried] = useState<string[] | undefined>();
   const scored = useRef(false); // the first result counts, the rest is practice
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -392,10 +394,9 @@ function Playing({ type, round, puzzle, onResult, onNext, onSkip }: {
       setMessage(correct && !usedHint ? { good: true, text: earlier ? `${seconds(ms)}. You got it back.` : `${seconds(ms)}. Right first time.` }
         : { good: false, text: `${usedHint ? "Solved with a hint, so it counts as missed." : earlier ? "Missed again." : "Missed."} Try it again ${inDays(MISSED_WAIT_DAYS)}.` });
     }
-    if (correct || usedHint) {
-      stay();
-      timer.current = setTimeout(() => next.current(), correct && !usedHint ? 900 : 1400);
-    }
+    stay();
+    if (correct) timer.current = setTimeout(() => next.current(), 900);
+    else setExplaining(true);
   }
 
   function study() {
@@ -430,17 +431,23 @@ function Playing({ type, round, puzzle, onResult, onNext, onSkip }: {
             </button>
           </div>
         </div>
-        <TacticBoard
-          puzzleData={{ ...board, rating: puzzle.rating, theme: type.id }}
-          onResult={handleResult}
-          onAdvance={() => next.current()}
-          onRetry={() => { stay(); setStartedAt(Date.now()); setStoppedAt(null); setMessage(null); }}
-          onCctUnlocked={() => setStartedAt(Date.now())}
-          showAnalysis={studying}
-          onAnalyzeClick={study}
-          quiet
-          missedNote="It's on your Missed list until you get it back."
-        />
+        {explaining ? (
+          <Explain
+            {...board} tried={tried} theme={type.id} onStudy={study}
+            onTry={() => { setExplaining(false); setStartedAt(Date.now()); setStoppedAt(null); setMessage(null); }}
+          />
+        ) : (
+          <TacticBoard
+            puzzleData={{ ...board, rating: puzzle.rating, theme: type.id }}
+            onResult={handleResult}
+            onAdvance={() => next.current()}
+            onRetry={() => {}}
+            onCctUnlocked={() => setStartedAt(Date.now())}
+            showAnalysis={studying}
+            onAnalyzeClick={study}
+            quiet
+          />
+        )}
       </div>
       {studying && (
         <StockfishAnalysis fen={board.fen} orientation={board.fen.includes(" b ") ? "black" : "white"} solution={board.solution} tried={tried} onClose={() => setStudying(false)} />

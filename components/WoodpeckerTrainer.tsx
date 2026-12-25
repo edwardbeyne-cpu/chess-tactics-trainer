@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TacticBoard } from "@/components/TacticBoard";
+import Explain from "@/components/Explain";
 import MissedCard, { inDays, times } from "@/components/MissedCard";
 import StockfishAnalysis from "@/components/StockfishAnalysis";
 import StudyMissed, { type StudyItem } from "@/components/StudyMissed";
@@ -202,6 +203,7 @@ export default function WoodpeckerTrainer() {
   const [message, setMessage] = useState<{ good: boolean; text: string } | null>(null);
   const [opened, setOpened] = useState<number | null>(null);
   const [studying, setStudying] = useState(false);
+  const [explaining, setExplaining] = useState(false); // after a miss, in place of the board
   const [tried, setTried] = useState<string[] | undefined>();
   const [shownBlock, setShownBlock] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -284,6 +286,7 @@ export default function WoodpeckerTrainer() {
     setMessage(null);
     setOpened(null);
     setStudying(false);
+    setExplaining(false);
     setTried(undefined);
     setShownBlock(null);
   }, []);
@@ -462,13 +465,14 @@ export default function WoodpeckerTrainer() {
       setSessionSolved((n) => n + 1);
     }
     if (outcome.unlockedBlock && !outcome.setComplete) {
-      if (correct || usedHint) {
+      if (correct) {
         setOpened(outcome.unlockedBlock);
         return; // a new block waits for the player
       }
       openedByMiss.current = outcome.unlockedBlock; // first a look at what went wrong
     }
-    if (correct || usedHint) {
+    if (!correct) setExplaining(true);
+    else {
       if (advanceTimer.current) clearTimeout(advanceTimer.current);
       advanceTimer.current = setTimeout(() => advanceRef.current(), outcome.newlyMastered || outcome.wasReview ? 1100 : 1400);
     }
@@ -476,6 +480,7 @@ export default function WoodpeckerTrainer() {
 
   const handleRetry = useCallback(() => {
     if (advanceTimer.current) clearTimeout(advanceTimer.current);
+    setExplaining(false);
     solvingRef.current = true;
     setStartedAt(Date.now());
     setStoppedAt(null);
@@ -784,19 +789,22 @@ export default function WoodpeckerTrainer() {
             </div>
           </div>
 
-          <TacticBoard
-            key={`${current.setId}_${puzzle.id}_${serve}`}
-            puzzleData={{ fen: puzzle.fen, solution: puzzle.solution, rating: puzzle.rating, theme: puzzle.theme }}
-            ratingLabel={puzzle.source === "own-game" ? "From your game" : undefined}
-            onResult={handleResult}
-            onAdvance={() => advanceRef.current()}
-            onRetry={handleRetry}
-            onCctUnlocked={() => setStartedAt(Date.now())}
-            showAnalysis={studying}
-            onAnalyzeClick={study}
-            missedNote="It's on your Missed list until you get it back."
-            quiet
-          />
+          {explaining ? (
+            <Explain fen={puzzle.fen} solution={puzzle.solution} tried={tried} theme={puzzle.theme} onStudy={study} onTry={handleRetry} />
+          ) : (
+            <TacticBoard
+              key={`${current.setId}_${puzzle.id}_${serve}`}
+              puzzleData={{ fen: puzzle.fen, solution: puzzle.solution, rating: puzzle.rating, theme: puzzle.theme }}
+              ratingLabel={puzzle.source === "own-game" ? "From your game" : undefined}
+              onResult={handleResult}
+              onAdvance={() => advanceRef.current()}
+              onRetry={handleRetry}
+              onCctUnlocked={() => setStartedAt(Date.now())}
+              showAnalysis={studying}
+              onAnalyzeClick={study}
+              quiet
+            />
+          )}
 
           {/* Only once the attempt is over: naming the theme or best move is a spoiler. */}
           {stoppedAt !== null && (

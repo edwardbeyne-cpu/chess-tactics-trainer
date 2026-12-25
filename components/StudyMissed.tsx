@@ -8,10 +8,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Chess } from "chess.js";
+import Explain from "@/components/Explain";
 import { times } from "@/components/MissedCard";
 import StockfishAnalysis from "@/components/StockfishAnalysis";
 import { TacticBoard } from "@/components/TacticBoard";
-import { drillType } from "@/lib/drills";
 import { MISSED_WAIT_DAYS } from "@/lib/woodpecker";
 
 export interface StudyItem {
@@ -30,8 +30,6 @@ const CARD: React.CSSProperties = { backgroundColor: "#13132b", border: "1px sol
 const BUTTON: React.CSSProperties = { borderRadius: "8px", padding: "0.55rem 1rem", fontSize: "0.9rem", fontWeight: 700, cursor: "pointer" };
 const NEXT: React.CSSProperties = { ...BUTTON, backgroundColor: "#4ade80", color: "#0f0f1a", border: "1px solid #4ade80", fontWeight: 800 };
 const BACK: React.CSSProperties = { ...BUTTON, backgroundColor: "transparent", color: "#cbd5e1", border: "1px solid #3a4a6a" };
-
-const themeName = (t: string) => t.replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase()).trim();
 
 /** The wrong move the way players write it, like "23. Qxd5". */
 function wrongMove(fen: string, tried: string[] | undefined): string | null {
@@ -83,11 +81,10 @@ function Item({ item, place, last, onBack, onNext }: {
   item: StudyItem; place: string; last: boolean; onBack: (() => void) | null; onNext: () => void;
 }) {
   const [message, setMessage] = useState<{ good: boolean; text: string } | null>(null);
-  const [open, setOpen] = useState(false); // solved or looked up: the theme is no spoiler any more
+  const [explaining, setExplaining] = useState(false); // tried or looked up, in place of the board
   const [studying, setStudying] = useState(false);
   const [tried, setTried] = useState(item.tried);
   const before = wrongMove(item.fen, item.tried);
-  const lesson = drillType(item.theme);
   const close = useCallback(() => setStudying(false), []);
   return (
     <>
@@ -101,33 +98,31 @@ function Item({ item, place, last, onBack, onNext }: {
           </div>
           <div style={{ display: "flex", gap: "0.5rem", flexShrink: 0 }}>
             {onBack && <button style={BACK} onClick={onBack}>Previous</button>}
+            {!explaining && <button style={BACK} onClick={() => setExplaining(true)}>Show answer</button>}
             <button style={NEXT} onClick={onNext}>{last ? "Finish" : "Next"}</button>
           </div>
         </div>
-        <TacticBoard
-          puzzleData={{ fen: item.fen, solution: item.solution, rating: item.rating, theme: item.theme }}
-          prompt={`${item.fen.includes(" b ") ? "Black" : "White"} to move. Take your time.`}
-          onResult={(correct, opts) => {
-            if (opts?.played) setTried(opts.played);
-            if (correct || opts?.usedHint) setOpen(true);
-            setMessage(correct || opts?.usedHint ? { good: true, text: "That's it. Do you see why it works?" } : { good: false, text: "Not that one. Study it to see why." });
-          }}
-          onAdvance={onNext}
-          onRetry={() => setMessage(null)}
-          showAnalysis={studying}
-          onAnalyzeClick={() => { setOpen(true); setStudying(true); }}
-          missedNote="Nothing counts here."
-          nextLabel={last ? "Finish" : "Next puzzle"}
-          untimed
-          quiet
-        />
+        {explaining ? (
+          <Explain fen={item.fen} solution={item.solution} tried={tried} theme={item.theme} onStudy={() => setStudying(true)} onTry={() => { setExplaining(false); setMessage(null); }} />
+        ) : (
+          <TacticBoard
+            puzzleData={{ fen: item.fen, solution: item.solution, rating: item.rating, theme: item.theme }}
+            prompt={`${item.fen.includes(" b ") ? "Black" : "White"} to move. Take your time.`}
+            onResult={(correct, opts) => {
+              if (opts?.played) setTried(opts.played);
+              setMessage(correct ? { good: true, text: "That's it. Here is why it works, and why the other move didn't." }
+                : opts?.usedHint ? { good: true, text: "That's the move, with a hint." } : { good: false, text: "Not that one. Here is why." });
+              setExplaining(true);
+            }}
+            onAdvance={onNext}
+            onRetry={() => {}}
+            showAnalysis={studying}
+            onAnalyzeClick={() => setStudying(true)}
+            untimed
+            quiet
+          />
+        )}
       </div>
-      {open && (
-        <div style={{ ...CARD, padding: "0.9rem 1.1rem" }}>
-          <div style={{ color: "#4ade80", fontWeight: 700, fontSize: "0.95rem", marginBottom: "0.2rem" }}>{lesson?.name ?? themeName(item.theme)}</div>
-          {lesson && <p style={{ color: "#cbd5e1", lineHeight: 1.55, margin: 0 }}>{lesson.what} {lesson.spot}</p>}
-        </div>
-      )}
       {studying && (
         <StockfishAnalysis fen={item.fen} orientation={item.fen.includes(" b ") ? "black" : "white"} solution={item.solution} tried={tried} onClose={close} />
       )}

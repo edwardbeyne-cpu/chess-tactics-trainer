@@ -131,9 +131,3 @@ export function afterAttempt(s: Session, id: string, clean: boolean): Session {
   const first = s.first.some((f) => f.id === id) ? s.first : [...s.first, { id, clean }];
   return { ...s, turn, again, first, queue: s.queue.filter((q) => q !== id) };
 }
-
-/** Put aside for this session, without a result. */
-export function afterSkip(s: Session, id: string): Session {
-  const seen = s.first.some((f) => f.id === id);
-  return { ...s, size: seen ? s.size : s.size - 1, queue: s.queue.filter((q) => q !== id), again: s.again.filter((a) => a.id !== id) };
-}
