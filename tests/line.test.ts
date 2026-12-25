@@ -2,7 +2,7 @@ import { Chess } from "chess.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   aboutReply, cantPick, enterMove, enterTyped, findHint, hintFits, hintText, isOver, judgeLine, legalPart, loadDraft, nameAt, picksAnother, reached, remembering,
-  saveDraft, weakerReply,
+  saveDraft, weakerReply, worthShowing,
   type Look, type LookUp, type Verdict,
 } from "@/lib/line";
 import { MoveCheck } from "@/lib/moment-check";
@@ -178,6 +178,33 @@ describe("the replies", () => {
     const clear = puzzle("03LjM");
     await clear.judge(["c4c5", "d6c7"]);
     expect(clear.asked.some((a) => / longer$/.test(a)), "as good at first sight: nothing to check").toBe(false);
+  });
+
+  it("the best one leaves the player at least what the puzzle ends with, also when the engine overlooks that", async () => {
+    const { judge, look, fen, moves } = puzzle("0NrPd"); // after 23...Kh8 the engine doesn't see 24.Ng6+, and says 58%
+    const end = reached(fen, moves).fen();
+    const line = ["f5h7", "g8f7"];
+    expect(await judge(line)).toMatchObject({ is: "more", seen: 2 });
+    const worse: LookUp = async (at, longer) => (at === end ? { score: -150, mate: null, pv: [] } : look(at, longer));
+    expect(await judge(line, worse), "nothing special at the end of the puzzle").toMatchObject({ is: "wrong", seen: 1 });
+  });
+
+  it("on a slow phone it takes a bigger difference", () => {
+    const at = (score: number, depth?: number): Look => ({ score, mate: null, pv: [], depth });
+    expect(weakerReply(at(600, 22), at(400, 22))).toBe(true);
+    expect(weakerReply(at(600, 22), at(400, 16))).toBe(false);
+    expect(weakerReply(at(600, 16), at(400, 22))).toBe(false);
+    expect(weakerReply(at(600, 16), at(100, 16)), "a clear one stays a miss").toBe(true);
+    expect(weakerReply(at(600, 16), at(400, 16), 0, true), "the short look only decides whether to look longer").toBe(true);
+  });
+
+  it("the moves that show it end with the player's own, and with the mate when it is near", () => {
+    const pv = "a b c d e f g h i j k l".split(" ");
+    const count = (score: number | null, mate: number | null, own: boolean) => worthShowing({ score, mate, pv }, own).length;
+    expect([count(300, null, true), count(-300, null, false)]).toEqual([7, 8]);
+    expect([count(null, 5, true), count(null, -5, false)], "mate in 5").toEqual([9, 10]);
+    expect([count(null, 1, true), count(null, -1, false)]).toEqual([1, 2]);
+    expect(count(null, 9, true), "too far to show").toBe(7);
   });
 
   it("nobody is told off when there is no longer look", async () => {

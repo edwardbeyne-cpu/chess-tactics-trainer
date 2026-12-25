@@ -90,6 +90,8 @@ export interface Look {
   score: number | null;
   mate: number | null;
   pv: string[];
+  /** How far the engine got. */
+  depth?: number;
 }
 /** Null when the engine can't say. `longer`: take twice the time, a player is about to be told off. */
 export type LookUp = (fen: string, longer?: boolean) => Promise<Look | null>;
@@ -120,6 +122,9 @@ export interface Verdict {
  * nobody should be told off for a reply that is about as good.
  */
 const WEAKER = 8;
+/** On a slow phone the longer look isn't as deep, and two of them can differ by more. */
+const WEAKER_IF_SHALLOW = 12;
+const DEEP_ENOUGH = 20;
 const WEAKER_CP = 150;
 /** Longer mates are hard to see for a player, and the engine doesn't always find the shortest. */
 const MATE_IN_SIGHT = 3;
@@ -127,7 +132,6 @@ const MATE_IN_SIGHT = 3;
 const MATE_TO_NAME = 5;
 /** So it counts like being this far ahead: won, but no more than other won positions. */
 const FAR_MATE_CP = 1000;
-const BETTER_PLIES = 7;
 
 const mates = (l: Look) => l.mate !== null && l.mate > 0;
 const matesSoon = (l: Look) => mates(l) && l.mate! <= MATE_IN_SIGHT;
@@ -145,7 +149,15 @@ const plainly = (l: Look): Look =>
 export function weakerReply(yours: Look, best: Look, delay = 0, short = false): boolean {
   if (matesSoon(yours)) return !mates(best) || yours.mate! < best.mate! - delay;
   const [a, b] = short ? [yours, best] : [plainly(yours), plainly(best)];
-  return winChance(a) - winChance(b) >= WEAKER && centipawns(a) - centipawns(b) >= WEAKER_CP;
+  const shallow = !short && Math.min(yours.depth ?? DEEP_ENOUGH, best.depth ?? DEEP_ENOUGH) < DEEP_ENOUGH;
+  return winChance(a) - winChance(b) >= (shallow ? WEAKER_IF_SHALLOW : WEAKER) && centipawns(a) - centipawns(b) >= WEAKER_CP;
+}
+
+/** As much of the engine's line as is worth showing: a mate that is near to the end, anything else up to a move of the player's. */
+export function worthShowing(best: Look, playersMove: boolean): string[] {
+  const n = best.mate === null ? 0 : Math.abs(best.mate);
+  if (n > 0 && n <= MATE_TO_NAME) return best.pv.slice(0, best.mate! > 0 ? 2 * n - 1 : 2 * n);
+  return best.pv.slice(0, playersMove ? 7 : 8);
 }
 
 /** A piece thrown in the way of a check, only to be taken there. It makes a mate longer and saves nothing. */
@@ -234,7 +246,7 @@ export async function judgeLine(fen: string, solution: string[], line: string[],
       const best = puzzles ?? engine?.pv[0];
       const next = best ? after(before, best) : null;
       if (line[i] !== best) {
-        const better = puzzles ? solution.slice(i) : engine?.pv.slice(0, BETTER_PLIES) ?? [];
+        const better = puzzles ? solution.slice(i) : engine ? worthShowing(engine, own) : [];
         if (own && repeats) return { ...verdict("wrong", i, better), repeats };
         if (own) {
           const yours = next ? await chanceAfter(c.fen()) : null;
@@ -256,6 +268,12 @@ export async function judgeLine(fen: string, solution: string[], line: string[],
           // Far ahead, two short looks can differ by more than WEAKER. Only a mate that is near is certain.
           if (replies && !matesSoon(replies.yours) && weakerReply(replies.yours, replies.best, delay, true)) replies = await compare(true);
           if (!replies) return verdict(left % 2 === 0 ? "right" : "unsure", left % 2 === 0 ? i + 1 : left);
+          // The engine can overlook what the puzzle is about. The best reply leaves the player at least as much as they have at the end of it.
+          if (puzzles && !matesInTheEnd && !matesSoon(replies.yours) && weakerReply(replies.yours, replies.best, delay)) {
+            const theirs = await see(end.fen());
+            const has = theirs && plainly({ score: theirs.score === null ? null : -theirs.score, mate: theirs.mate === null ? null : -theirs.mate, pv: solution.slice(i + 1) });
+            if (has && winChance(has) > winChance(replies.best)) replies.best = { ...has, depth: replies.best.depth };
+          }
           if (weakerReply(replies.yours, replies.best, delay)) return { ...verdict("wrong", i, better), replies };
         }
       }

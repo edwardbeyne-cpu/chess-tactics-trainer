@@ -15,7 +15,7 @@ import { useBoardSize } from "@/components/TacticBoard";
 import { drillType } from "@/lib/drills";
 import {
   aboutReply, cantPick, enterMove, enterTyped, findHint, hintFits, hintText, isOver, judgeLine, loadDraft, nameAt, picksAnother, PIECE_NAME, reached,
-  remembering, saveDraft, sideName, type Entered, type Hint, type LookUp, type Verdict,
+  remembering, saveDraft, sideName, worthShowing, type Entered, type Hint, type LookUp, type Verdict,
 } from "@/lib/line";
 import type { WoodpeckerPuzzle } from "@/lib/woodpecker";
 
@@ -405,9 +405,6 @@ const START_MS = 450;
 /** The last move stays a moment longer. */
 const LAST_MS = 1100;
 
-/** How many moves are shown after a reply that was too weak. */
-const GOES_ON = 7;
-
 type Row = "yours" | "right" | "reply" | "better";
 
 function Summary({ puzzle, line, verdict, help, onStage, onStudy, onTry, onNext }: {
@@ -424,14 +421,14 @@ function Summary({ puzzle, line, verdict, help, onStage, onStudy, onTry, onNext 
   const clean = right !== null && help === null;
   const ownMove = wrong !== null && wrong.seen % 2 === 0;
 
-  const yours = useMemo(() => replay(fen, right ? line.slice(0, right.seen) : line), [fen, line, right]);
+  const yours = useMemo(() => replay(fen, line), [fen, line]);
   const answer = useMemo(() => replay(fen, solution), [fen, solution]);
   const breaksAt = useMemo(() => (wrong ? reached(fen, line.slice(0, wrong.seen)).fen() : fen), [fen, line, wrong]);
   const better = useMemo(() => (wrong && !wrong.asPuzzle ? replay(breaksAt, wrong.better) : []), [breaksAt, wrong]);
   const why = useWhy(breaksAt, wrong && ownMove && !wrong.repeats ? line[wrong.seen] : undefined);
   const afterWrong = wrong ? yours[wrong.seen]?.fen ?? breaksAt : fen;
   /** What follows the wrong move: the opponent's answer to the player's, or how the player wins against a weak reply. */
-  const reply = useMemo(() => replay(afterWrong, why ? why.reply : wrong?.replies?.yours.pv.slice(0, GOES_ON) ?? []), [why, wrong, afterWrong]);
+  const reply = useMemo(() => replay(afterWrong, why ? why.reply : wrong?.replies ? worthShowing(wrong.replies.yours, true) : []), [why, wrong, afterWrong]);
 
   // First the board plays it: the line up to where it breaks, or the whole of it.
   const show = useMemo(() => (wrong ? yours.slice(0, wrong.seen + 1) : right ? yours : answer), [wrong, right, yours, answer]);
@@ -496,10 +493,13 @@ function Summary({ puzzle, line, verdict, help, onStage, onStudy, onTry, onNext 
             {verdict && verdict.is !== "more" && (
               <Moves
                 fen={fen} steps={yours} active={active("yours")} onPick={pick("yours", yours)}
-                color={(i) => (playing && i >= count ? DIM : !wrong || i < wrong.seen ? GREEN : i === wrong.seen ? RED : DIM)}
+                color={(i) => ((playing && i >= count) || !verdict ? DIM : i < verdict.seen ? GREEN : wrong && i === wrong.seen ? RED : DIM)}
               />
             )}
           </div>
+          {!playing && right && right.seen < line.length && (
+            <div style={PROSE}>Your line was complete with {nameAt(fen, line, right.seen - 1)}. What comes after it wasn&apos;t checked.</div>
+          )}
           {playing ? (
             <button style={{ ...LINK, alignSelf: "flex-start", fontSize: "0.9rem" }} onClick={() => setPlaying(false)}>Skip to the summary</button>
           ) : (

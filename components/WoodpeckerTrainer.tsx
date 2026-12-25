@@ -703,7 +703,9 @@ export default function WoodpeckerTrainer() {
     if (!puzzle) return;
     const was = onBoard.current;
     onBoard.current = { serve, id: puzzle.id };
-    if (was?.serve === serve && was.id !== puzzle.id) setStartedAt(Date.now());
+    if (was?.serve !== serve || was.id === puzzle.id) return;
+    setStartedAt(Date.now());
+    setLineStage("thinking"); // the old one may have been with the engine
   }, [serve, puzzle]);
 
   const climbToLevel = useCallback(async () => {
