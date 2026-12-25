@@ -4,6 +4,7 @@ import {
   aboutReply, cantPick, enterMove, enterTyped, isOver, judgeLine, legalPart, loadDraft, nameAt, picksAnother, reached, remembering, saveDraft, weakerReply,
   type Look, type LookUp, type Verdict,
 } from "@/lib/line";
+import { settingIsValid } from "@/lib/sync/schema";
 import { applyFirstMove } from "@/lib/woodpecker";
 import real from "./fixtures/lines.json";
 import { FakeStorage } from "./browser-stub";
@@ -238,12 +239,27 @@ describe("an unfinished line", () => {
     expect(loadDraft("a", start)).toBeNull();
   });
 
+  it("is forgotten the next day", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    saveDraft({ id: "a", line: ["e2e4"], hint: true });
+    vi.setSystemTime(Date.now() + 11 * 3_600_000);
+    expect(loadDraft("a", start)).not.toBeNull();
+    vi.setSystemTime(Date.now() + 2 * 3_600_000);
+    expect(loadDraft("a", start)).toBeNull();
+    vi.useRealTimers();
+  });
+
   it("survives a damaged copy and a browser that saves nothing", () => {
-    for (const damaged of ["{", "5", "null", '{"id":"a"}', '{"id":"a","line":[5,null,"e2e4","zz"]}']) {
+    for (const damaged of ["{", "5", "null", '{"id":"a"}', `{"id":"a","line":[5,null,"e2e4","zz"],"at":${Date.now()}}`]) {
       tab.setItem("ctt_line_draft", damaged);
       expect(loadDraft("a", start)?.line ?? [], damaged).toEqual(damaged.includes("zz") ? ["e2e4"] : []);
     }
     tab.full = true;
     expect(() => saveDraft({ id: "a", line: [], hint: false })).not.toThrow();
   });
+});
+
+it("the switch for moving the pieces travels with the other puzzle settings", () => {
+  const settings = { minRating: 600, maxRating: 2400, timeLimit: 0, autoAdvance: true, movePieces: true };
+  expect(settingIsValid("ctt_puzzle_settings", JSON.stringify(settings))).toBe(true);
 });

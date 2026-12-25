@@ -13,7 +13,7 @@ import { downloadFile, getDailyTargetSettings, recordActivityToday, updateTactic
 import { buildFullBackup } from "@/lib/backup";
 import { drillType } from "@/lib/drills";
 import { getAnalysisState, loadAnalysis, startAnalysis, subscribeAnalysis, type AnalysisState } from "@/lib/analysis-runner";
-import { loadDraft } from "@/lib/line";
+import { loadDraft, saveDraft } from "@/lib/line";
 import { MoveCheck } from "@/lib/moment-check";
 import { getUsername } from "@/lib/profile";
 import { isLinked, isUpToDate, sync, useSyncStatus } from "@/lib/sync/client";
@@ -541,6 +541,7 @@ export default function WoodpeckerTrainer() {
     const isRetry = scoredRef.current;
     scoredRef.current = true;
     setStoppedAt(Date.now());
+    if (inHead) saveDraft(null);
     if (opts?.played) { setTried(opts.played); rememberTried(puzzle.id, opts.played); }
 
     solvingRef.current = false;
@@ -582,7 +583,7 @@ export default function WoodpeckerTrainer() {
       if (advanceTimer.current) clearTimeout(advanceTimer.current);
       advanceTimer.current = setTimeout(() => advanceRef.current(), outcome.newlyMastered || outcome.wasReview ? 1100 : 1400);
     }
-  }, [current, puzzle, puzzleSet, startedAt, latest, asLine]);
+  }, [current, puzzle, puzzleSet, startedAt, latest, asLine, inHead]);
 
   const handleRetry = useCallback(() => {
     if (advanceTimer.current) clearTimeout(advanceTimer.current);

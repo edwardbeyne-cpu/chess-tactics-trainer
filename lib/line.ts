@@ -286,19 +286,21 @@ export interface Draft {
 }
 
 const DRAFT_KEY = "ctt_line_draft";
+/** A tab can stay open for days. By then the puzzle deserves a fresh look. */
+const DRAFT_MS = 12 * 3_600_000;
 
 /** Kept for this tab only, so that a reload or a look at another page costs no thinking. */
 export function saveDraft(draft: Draft | null): void {
   try {
-    if (draft) sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+    if (draft) sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ ...draft, at: Date.now() }));
     else sessionStorage.removeItem(DRAFT_KEY);
   } catch { /* blocked: the line lives as long as the page */ }
 }
 
 export function loadDraft(id: string, fen: string): Draft | null {
   try {
-    const saved = JSON.parse(sessionStorage.getItem(DRAFT_KEY) ?? "null") as Partial<Draft> | null;
-    if (saved?.id !== id || !Array.isArray(saved.line)) return null;
+    const saved = JSON.parse(sessionStorage.getItem(DRAFT_KEY) ?? "null") as Partial<Draft & { at: number }> | null;
+    if (saved?.id !== id || !Array.isArray(saved.line) || !(Math.abs(Date.now() - (saved.at ?? 0)) < DRAFT_MS)) return null;
     return { id, line: legalPart(fen, saved.line.filter((m) => typeof m === "string")), hint: saved.hint === true };
   } catch {
     return null;

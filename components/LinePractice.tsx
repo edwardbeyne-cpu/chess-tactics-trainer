@@ -178,7 +178,6 @@ function Entering({ puzzle, ratingLabel, look, onResult, onStage, onDone }: {
   }
   function close(moves: string[], verdict: Verdict | null, help: Help) {
     rememberIntro(); // it has done its work
-    saveDraft(null);
     onStage("playing");
     onDone(moves, verdict, help);
   }
@@ -215,7 +214,6 @@ function Entering({ puzzle, ratingLabel, look, onResult, onStage, onDone }: {
   async function showAnswer() {
     if (asked.current || tooSoon()) return;
     onResult(false, { lookedUp: true }); // at once: nobody gets out of it by leaving now
-    saveDraft(null);
     const verdict = line.length > 0 ? await judge(line) : null;
     if (line.length > 0 && !verdict) return;
     close(line, verdict?.is === "unsure" ? null : verdict, "answer");
