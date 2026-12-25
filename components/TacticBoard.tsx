@@ -362,7 +362,8 @@ export interface TacticBoardProps {
   // doesn't get mastery credit). `usedHint` lets the parent still auto-advance
   // and avoid penalizing the miss streak when the user solved with help.
   // `played` is the line on the board up to and including the wrong move.
-  onResult: (correct: boolean, opts?: { usedHint?: boolean; played?: string[] }) => void;
+  // `mate` is a checkmate that was played instead of the listed move. It counts as right.
+  onResult: (correct: boolean, opts?: { usedHint?: boolean; played?: string[]; mate?: string }) => void;
   onAdvance: () => void;
   onRetry: () => void;
   onCctUnlocked?: () => void; // called when CCT completes so parent resets timer
@@ -388,6 +389,10 @@ export interface TacticBoardProps {
   arrows?: Array<{ from: string; to: string; brush?: string }>;
   /** Adds a field to type a move in. It only shows up when the Tab key gets there. */
   typing?: boolean;
+  /** On phones, between the board and the buttons. */
+  below?: React.ReactNode;
+  /** Hint and Study wait this long after the board came up. A second tap on what was there before must not count as asking for help. */
+  helpAfterMs?: number;
 }
 
 /** For players without a mouse or a touch screen. */
@@ -420,6 +425,7 @@ function TypeMove({ fen, onMove }: { fen: string; onMove: (from: string, to: str
 export function TacticBoard({
   puzzleData, ratingLabel, onResult, onAdvance, onRetry, onCctUnlocked, showAnalysis = false, onAnalyzeClick, quiet = false,
   accept, checkMove, prompt, arrivedBy, nextLabel = "Next Puzzle", untimed = false, orientation: bottom, arrows, typing = false,
+  below, helpAfterMs = 0,
 }: TacticBoardProps) {
   const [fen, setFen] = useState(puzzleData.fen);
   const [moveIndex, setMoveIndex] = useState(0);
@@ -434,6 +440,9 @@ export function TacticBoard({
   const askedRef = useRef(0); // which checkMove answer is still wanted
   useEffect(() => () => { askedRef.current++; }, []);
   const retryModeRef = useRef(false);
+  const upSince = useRef(0);
+  useEffect(() => { upSince.current = performance.now(); }, []);
+  const tooSoon = () => performance.now() - upSince.current < helpAfterMs;
 
   // Sidebar settings popup state
   const [sidebarSettingsOpen, setSidebarSettingsOpen] = useState(false);
@@ -581,7 +590,7 @@ export function TacticBoard({
   const orientation = bottom ?? (sideToMove === "Black" ? "black" : "white");
 
   function takeHint() {
-    if (status !== "solve") return;
+    if (status !== "solve" || tooSoon()) return;
     hintUsedRef.current = true;
     setHintLevel((h) => Math.min(2, h + 1));
   }
@@ -625,7 +634,7 @@ export function TacticBoard({
     const expTo = expectedUci.slice(2, 4);
     const isCorrect = from === expFrom && to === expTo;
 
-    const solvedAt = (at: string) => {
+    const solvedAt = (at: string, mate?: string) => {
       setTimerActive(false);
       setLastMove([from, to]);
       setFen(at);
@@ -634,7 +643,7 @@ export function TacticBoard({
       setMessage(usedHint ? "Correct (hint used — won't count toward mastery)" : "Correct!");
       if (!resultCalledRef.current) {
         resultCalledRef.current = true;
-        onResult(!usedHint, { usedHint });
+        onResult(!usedHint, { usedHint, ...(mate && { mate }) });
       }
     };
 
@@ -676,9 +685,9 @@ export function TacticBoard({
 
     if (!isCorrect) {
       // The puzzle stores one winning line, but any checkmate wins the game.
-      const mate = matesAt(fen, from, to);
-      if (mate) { solvedAt(mate); return true; }
       const move = playMove(fen, from, to);
+      const mate = matesAt(fen, from, to);
+      if (mate) { solvedAt(mate, move?.uci); return true; }
       if (move && moveIndex === 0 && accept?.some((uci) => uci.slice(0, 4) === from + to)) { solvedAt(move.fen); return true; }
       if (move && moveIndex === 0 && checkMove) {
         const asked = ++askedRef.current;
@@ -889,7 +898,7 @@ export function TacticBoard({
 
           {/* Study - sidebar button */}
           {onAnalyzeClick && <button
-            onClick={onAnalyzeClick}
+            onClick={() => { if (!tooSoon()) onAnalyzeClick(); }}
             style={{
               backgroundColor: "transparent", border: "1px solid #3a4a6a",
               borderRadius: "6px", padding: "0.6rem 0.7rem",
@@ -1112,6 +1121,8 @@ export function TacticBoard({
 
       {typing && status === "solve" && cctComplete && <TypeMove fen={fen} onMove={handleMove} />}
 
+      {!isDesktop && below}
+
       {/* Phone: hint and study buttons (the desktop has them in the left column) */}
       {!isDesktop && (
         <div style={{ display: "flex", gap: "0.5rem", width: "100%", maxWidth: `${boardWidth}px` }}>
@@ -1129,7 +1140,7 @@ export function TacticBoard({
             💡 {hintLevel === 0 ? "Hint" : hintLevel === 1 ? "Show the move" : "Move shown"}
           </button>
           {onAnalyzeClick && <button
-            onClick={onAnalyzeClick}
+            onClick={() => { if (!tooSoon()) onAnalyzeClick(); }}
             style={{
               flex: 1, minHeight: "46px", borderRadius: "10px", fontSize: "0.9rem", fontWeight: 600, cursor: "pointer",
               backgroundColor: "#0d1621", border: "1px solid #3a4a6a", color: "#e2e8f0",

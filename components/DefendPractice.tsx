@@ -13,7 +13,7 @@ import { Stopwatch } from "@/components/Stopwatch";
 import { TacticBoard, useBoardSize } from "@/components/TacticBoard";
 import {
   DEFEND_ROUND, KIND_ANSWER,
-  headline, isPlayable, isRight, meaning, moveOnly, moveQuestion, newDefendRound, nextPosition, passTurn, realGame, rightMove, startRating, threatName, threatQuestion, wrongKind, wrongMove,
+  failure, headline, isPlayable, isRight, meaning, moveOnly, moveQuestion, newDefendRound, nextPosition, passTurn, realGame, rightMove, startRating, threatName, threatQuestion, wrongKind, wrongMove,
   type DefendRound, type Exercise, type Kind, type Pool, type Position,
 } from "@/lib/defend";
 import { loadDrills, recordDrill } from "@/lib/drill-log";
@@ -199,6 +199,8 @@ type Step = "kind" | "name" | "move" | "answer";
 const PAUSE_MS = 900;
 /** A click within this time was meant for the button that was here before. */
 const TOO_SOON_MS = 700;
+/** The same for Hint and Study. Longer, because those count as a miss. */
+const HELP_AFTER_MS = 1200;
 
 const arrow = (uci: string, brush: string) => ({ from: uci.slice(0, 2), to: uci.slice(2, 4), brush });
 
@@ -232,7 +234,8 @@ function Playing({ p, exercise, check, title, size, done, note, onResult, onNext
   const [step, setStep] = useState<Step>(exercise.id === "defend" ? "name" : "kind");
   const [startedAt, setStartedAt] = useState(() => Date.now());
   const [stoppedAt, setStoppedAt] = useState<number | null>(null);
-  const [message, setMessage] = useState<{ tone: "good" | "bad" | "quiet"; text: string } | null>(null);
+  /** `failed`: a wrong move. What is said about it changes once the engine knows how it fails. */
+  const [message, setMessage] = useState<{ tone: "good" | "bad" | "quiet"; text: string; failed?: { move: string; saw: boolean } } | null>(null);
   const [said, setSaid] = useState<Kind | null>(null);
   const [wrong, setWrong] = useState<{ fen: string; move: string } | null>(null);
   const [played, setPlayed] = useState<string>();
@@ -257,6 +260,8 @@ function Playing({ p, exercise, check, title, size, done, note, onResult, onNext
   const [you, them] = p.fen.includes(" b ") ? ["Black", "White"] : ["White", "Black"];
   const bottom = you === "White" ? "white" : "black";
   const ask = useMemo(() => (step === "name" ? threatQuestion(p) : moveQuestion(p)), [p, step]);
+  const named = wrong !== null && wrong.fen !== p.fen; // a wrong answer to "What is your opponent threatening?"
+  const why = useWhy(wrong?.fen ?? p.fen, step === "answer" ? wrong?.move : undefined, named ? 100 - p.passed! : p.chance ?? undefined, named ? undefined : p.threat[0]);
 
   const goTo = (next: Step) => {
     if (timer.current) clearTimeout(timer.current);
@@ -298,14 +303,14 @@ function Playing({ p, exercise, check, title, size, done, note, onResult, onNext
     }
   }
 
-  function handleResult(correct: boolean, opts?: { usedHint?: boolean; played?: string[] }) {
+  function handleResult(correct: boolean, opts?: { usedHint?: boolean; played?: string[]; mate?: string }) {
     const clean = correct && !opts?.usedHint;
     const solved = correct || !!opts?.usedHint;
     const failed = opts?.played?.[0];
     if (step === "name") {
       if (solved) {
         saw.current = clean && !first.current;
-        if (clean) tell("good", other.current ? `Right, that's a threat too. The strongest is ${threatName(p)}.` : "Right, that's the threat.");
+        if (clean) tell("good", opts?.mate ? "Right, that's checkmate too. Your move has to stop both." : other.current ? `Right, that's a threat too. The strongest is ${threatName(p)}.` : "Right, that's the threat.");
         else tell("bad", "That's the threat, with a hint.", score(false));
         goSoon("move");
       } else {
@@ -317,14 +322,16 @@ function Playing({ p, exercise, check, title, size, done, note, onResult, onNext
     }
     setStoppedAt(Date.now());
     if (solved) {
-      const move = other.current ?? p.good[0];
+      const move = other.current ?? opts?.mate ?? p.good[0];
       setPlayed(move);
       if (clean) tell("good", unsure.current ? "The engine isn't running, so your move couldn't be checked." : rightMove(p, move), score(true));
       else tell("bad", "Solved with a hint.", score(false));
       goSoon("answer");
     } else {
       if (failed) { setWrong({ fen: p.fen, move: failed }); rememberTried(p.id, [failed]); }
-      tell("bad", failed ? wrongMove(p, failed, saw.current) : "That's not it.", score(false));
+      const text = score(false);
+      if (failed) setMessage({ tone: "bad", text, failed: { move: failed, saw: saw.current } });
+      else tell("bad", "That's not it.", text);
       goTo("answer");
     }
   }
@@ -383,7 +390,7 @@ function Playing({ p, exercise, check, title, size, done, note, onResult, onNext
             gridArea: "said", fontSize: "0.86rem", fontWeight: message ? 600 : 400, lineHeight: 1.4, overflowWrap: "anywhere",
             color: message?.tone === "good" ? "#4ade80" : message?.tone === "bad" ? "#fca5a5" : "#94a3b8",
           }}>
-            {message?.text ?? note}
+            {message?.failed ? `${wrongMove(p, message.failed.move, message.failed.saw, failure(p, message.failed.move, why))} ${message.text}` : message?.text ?? note}
           </div>
           <div style={{ gridArea: "tools", minHeight: "2.7rem", display: "flex", alignItems: "center", gap: "0.5rem" }}>
             <Stopwatch key={startedAt} startedAt={startedAt} stoppedAt={stoppedAt} untimed />
@@ -401,7 +408,7 @@ function Playing({ p, exercise, check, title, size, done, note, onResult, onNext
         </p>
         {step === "answer" ? (
           <Summary
-            p={p} said={said} wrong={wrong} played={played} bottom={bottom} onNext={press} onStudy={study}
+            p={p} said={said} wrong={wrong} named={named} why={why} played={played} bottom={bottom} onNext={press} onStudy={study}
             onTry={() => { goTo("move"); setSaid(null); setWrong(null); setPlayed(undefined); setMessage(null); setStartedAt(Date.now()); }}
           />
         ) : step === "kind" ? (
@@ -424,6 +431,9 @@ function Playing({ p, exercise, check, title, size, done, note, onResult, onNext
             untimed
             quiet
             typing
+            helpAfterMs={HELP_AFTER_MS}
+            // The answers stay where they were, so that a second tap on one hits neither Hint nor Study.
+            below={known ? undefined : <div style={{ width: "100%", padding: "0 0.9rem", boxSizing: "border-box" }}><KindButtons p={p} said={said ?? p.kind} isDesktop={false} /></div>}
           />
         )}
       </div>
@@ -461,25 +471,29 @@ function BesideBoard({ board, children }: { board: (width: number) => React.Reac
 // ── Question 1 of "What's going on here?" ───────────────────────────────────
 
 function PickKind({ p, said, bottom, onPick }: { p: Position; said: Kind | null; bottom: "white" | "black"; onPick: (kind: Kind) => void }) {
+  return (
+    <BesideBoard board={(width) => <ChessBoard fen={p.fen} orientation={bottom} draggable={false} boardWidth={width} />}>
+      {(isDesktop) => <KindButtons p={p} said={said} isDesktop={isDesktop} onPick={onPick} />}
+    </BesideBoard>
+  );
+}
+
+function KindButtons({ p, said, isDesktop, onPick }: { p: Position; said: Kind | null; isDesktop: boolean; onPick?: (kind: Kind) => void }) {
   const look = (kind: Kind): React.CSSProperties =>
     said && kind === p.kind ? { borderColor: "#4ade80", backgroundColor: "#0d2218", color: "#86efac" }
     : said === kind ? { borderColor: "#ef4444", backgroundColor: "#2a1215", color: "#fca5a5" }
     : { borderColor: "#3a4a6a", backgroundColor: "#0d1621", color: "#e2e8f0", opacity: said ? 0.5 : 1 };
   return (
-    <BesideBoard board={(width) => <ChessBoard fen={p.fen} orientation={bottom} draggable={false} boardWidth={width} />}>
-      {(isDesktop) => (
-        <div role="group" aria-label="What's going on here?" style={{ display: "grid", gridTemplateColumns: isDesktop ? "1fr" : "1fr 1fr 1fr", gap: isDesktop ? "0.7rem" : "0.4rem" }}>
-          {(Object.keys(KIND_ANSWER) as Kind[]).map((kind) => (
-            <button key={kind} aria-disabled={said !== null} onClick={() => onPick(kind)} style={{
-              border: "1px solid", borderRadius: "10px", minHeight: "3.6rem", padding: isDesktop ? "0.7rem 0.9rem" : "0.5rem 0.35rem",
-              fontSize: isDesktop ? "0.98rem" : "0.88rem", fontWeight: 700, lineHeight: 1.3, textAlign: isDesktop ? "left" : "center", cursor: said ? "default" : "pointer", ...look(kind),
-            }}>
-              {KIND_ANSWER[kind]}
-            </button>
-          ))}
-        </div>
-      )}
-    </BesideBoard>
+    <div role="group" aria-label="What's going on here?" style={{ display: "grid", gridTemplateColumns: isDesktop ? "1fr" : "1fr 1fr 1fr", gap: isDesktop ? "0.7rem" : "0.4rem" }}>
+      {(Object.keys(KIND_ANSWER) as Kind[]).map((kind) => (
+        <button key={kind} aria-disabled={said !== null} onClick={() => onPick?.(kind)} style={{
+          border: "1px solid", borderRadius: "10px", minHeight: "3.6rem", padding: isDesktop ? "0.7rem 0.9rem" : "0.5rem 0.35rem",
+          fontSize: isDesktop ? "0.98rem" : "0.88rem", fontWeight: 700, lineHeight: 1.3, textAlign: isDesktop ? "left" : "center", cursor: said ? "default" : "pointer", ...look(kind),
+        }}>
+          {KIND_ANSWER[kind]}
+        </button>
+      ))}
+    </div>
   );
 }
 
@@ -492,25 +506,27 @@ const RED = "#fca5a5", BLUE = "#93c5fd", YELLOW = "#fbbf24", GRAY = "#cbd5e1";
 /** Closer than this, two searches can disagree about which move is better. */
 const TOO_CLOSE = 5;
 
-function Summary({ p, said, wrong, played, bottom, onNext, onStudy, onTry }: {
+function Summary({ p, said, wrong, named, why, played, bottom, onNext, onStudy, onTry }: {
   p: Position; said: Kind | null;
   /** The wrong move: the player's own, or the one named as the threat. */
   wrong: { fen: string; move: string } | null;
+  named: boolean;
+  /** How it fails. See useWhy(). */
+  why: ReturnType<typeof useWhy>;
   /** The right move. */
   played?: string;
   bottom: "white" | "black";
   onNext: () => void; onStudy: () => void; onTry: () => void;
 }) {
   const [shown, setShown] = useState<{ row: string; steps: Ply[]; count: number } | null>(null);
-  const named = wrong !== null && wrong.fen !== p.fen; // a wrong answer to "What is your opponent threatening?"
-  const known = named ? 100 - p.passed! : p.chance ?? undefined;
-  const why = useWhy(wrong?.fen ?? p.fen, wrong?.move, known);
-  const lines = useMemo(() => ({ threat: replay(passTurn(p.fen), p.threat), best: replay(p.fen, p.best), game: p.mistake ? replay(p.fen, [p.mistake, ...p.punish]) : [] }), [p]);
+  const lines = useMemo(() => ({ threat: replay(passTurn(p.fen), p.threat), best: replay(p.fen, p.best), tried: p.tried.length > 0 ? replay(p.fen, [p.good[0], ...p.tried]) : [], game: p.mistake ? replay(p.fen, [p.mistake, ...p.punish]) : [] }), [p]);
   const reply = useMemo(() => {
     const at = wrong && after(wrong.fen, wrong.move);
-    const moves = why ? why.reply : why === false && wrong?.move === p.mistake ? p.punish : [];
+    // For the mistake of the game the line of the puzzle counts, as in the sentence at the top.
+    const moves = why !== null && wrong?.move === p.mistake && !(why && why.reply[0] === p.punish[0]) ? p.punish : why ? why.reply : [];
     return at ? { fen: at, steps: replay(at, moves) } : null;
   }, [wrong, why, p]);
+  const does = useMemo(() => meaning(p), [p]);
   const others = p.good.slice(1).map((m) => moveOnly(p.fen, m));
   const now = shown ? shown.steps[shown.count - 1] : null;
   const arrows = useMemo(() => [
@@ -552,7 +568,7 @@ function Summary({ p, said, wrong, played, bottom, onNext, onStudy, onTry }: {
             <div>
               <div style={NOTE}>The threat</div>
               {row("threat", passTurn(p.fen), lines.threat, RED)}
-              <div style={PROSE}>{meaning(p)} If you ignore it, your win chance drops from {p.chance}% to {p.passed}%.</div>
+              <div style={PROSE}>{does} If you ignore it, your win chance drops from {p.chance}% to {p.passed}%.</div>
             </div>
           )}
           {p.kind === "quiet" && <div style={PROSE}>Your opponent threatens nothing, and there is nothing to win. Many moves are fine here, as long as they give nothing away.</div>}
@@ -560,8 +576,14 @@ function Summary({ p, said, wrong, played, bottom, onNext, onStudy, onTry }: {
             <div style={NOTE}>{p.kind === "threat" ? (p.good.length === 1 ? "The only good way to stop it" : "What stops it") : p.kind === "win" ? "The winning move" : "A good move"}</div>
             {row("best", p.fen, lines.best, BLUE)}
             {others.length > 0 && <div style={{ color: "#94a3b8", fontSize: "0.86rem" }}>Also good: {others.join(", ")}</div>}
-            {p.kind === "win" && <div style={PROSE}>{meaning(p)}</div>}
+            {p.kind === "win" && <div style={PROSE}>{does}</div>}
           </div>
+          {lines.tried.length > 0 && (
+            <div>
+              <div style={NOTE}>If your opponent tries it anyway</div>
+              {row("tried", p.fen, lines.tried, BLUE)}
+            </div>
+          )}
           {lines.game.length > 0 && (
             <div>
               <div style={PROSE}>{realGame(p, wrong?.move ?? played)}{p.kind === "quiet" ? " Nothing was wrong before that move. So look at what your own move allows before you play it." : ""}</div>

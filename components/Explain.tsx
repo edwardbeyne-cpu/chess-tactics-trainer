@@ -24,8 +24,8 @@ const BUTTON: React.CSSProperties = {
   padding: "0.55rem 0.95rem", fontSize: "0.88rem", fontWeight: 600, cursor: "pointer",
 };
 
-/** null while the engine is looking, false when it can't say. `known`: see whyWrong(). */
-export function useWhy(fen: string, move: string | undefined, known?: number): Why | null | false {
+/** null while the engine is looking, false when it can't say. `known` and `threat`: see whyWrong(). */
+export function useWhy(fen: string, move: string | undefined, known?: number, threat?: string): Why | null | false {
   const [why, setWhy] = useState<{ of: string; is: Why | false } | null>(null);
   const of = `${fen}|${move}`;
   useEffect(() => {
@@ -34,9 +34,9 @@ export function useWhy(fen: string, move: string | undefined, known?: number): W
     let gone = false;
     const say = (is: Why | null) => { if (!gone) { gone = true; setWhy({ of: `${fen}|${move}`, is: is ?? false }); } };
     const timer = setTimeout(() => say(null), GIVE_UP_MS);
-    whyWrong((...search) => client.analyzeFen(...search), fen, move, known).then(say, () => say(null));
+    whyWrong((...search) => client.analyzeFen(...search), fen, move, known, threat).then(say, () => say(null));
     return () => { gone = true; clearTimeout(timer); client.dispose(); };
-  }, [fen, move, known]);
+  }, [fen, move, known, threat]);
   return why?.of === of ? why.is : null;
 }
 

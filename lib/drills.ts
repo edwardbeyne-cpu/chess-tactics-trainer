@@ -365,10 +365,11 @@ export function newRound(type: string, stats: DrillStats | undefined, level: num
 
 /**
  * The next puzzle, or null when the round is over. `busy` are the puzzles of
- * the training sets: those are never used here.
+ * the training sets: those are never used here. Among new ones that fit, one
+ * with twice the `weight` comes up twice as often.
  */
 export function nextInRound<P extends Rated>(
-  round: Round, pool: Map<string, P>, rating: number, busy: Set<string>, drills = loadDrills(), random = Math.random
+  round: Round, pool: Map<string, P>, rating: number, busy: Set<string>, drills = loadDrills(), random = Math.random, weight: (p: P) => number = () => 1
 ): P | null {
   if (round.first.length >= round.size) return null;
   const carried = round.carry.find((id) => !round.first.some((f) => f.id === id) && !round.skipped.includes(id));
@@ -385,7 +386,8 @@ export function nextInRound<P extends Rated>(
 
   for (const fit of [BEST_FIT, GOOD_FIT]) {
     const list = fresh.filter(within(fit));
-    if (list.length > 0) return any(list);
+    let at = random() * list.reduce((sum, p) => sum + weight(p), 0);
+    if (list.length > 0) return list.find((p) => (at -= weight(p)) < 0) ?? list.at(-1)!;
   }
   // All fitting ones were drilled: take them again, the longest ago first.
   const again = free.filter(within(GOOD_FIT)).sort((a, b) => lastAt.get(a.id)! - lastAt.get(b.id)!);

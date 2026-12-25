@@ -21,6 +21,8 @@
  *   3. confirm  what is left (depth 18). The rules have to hold both times, with the same threat and the same
  *               right moves. Otherwise the answer depends on how long the engine looks.
  *   4. pick     a set for every 100 rating points
+ *   5. refute   what happens if the opponent goes on with the threat after the right move. The best line rarely shows
+ *               that, because a good opponent gives up on the threat.
  *
  * Whether something is threatened is measured by passing: the opponent moves
  * twice. The rules are strict because a player is told "wrong" on the strength
@@ -35,10 +37,12 @@
  * Material is the one thing that can't be evened out (see toSolve below).
  *
  * The files are rows without names, moves are UCI, chances are the player's in percent:
- *   threat  id, fen, rating, tag, threat, good, best, chance, passed, mistake, punish
+ *   threat  id, fen, rating, tag, threat, good, best, chance, passed, mistake, punish, tried
  *           threat: the opponent's line after a pass, up to where it pays off.
  *           good: every move that holds, best first. best: how it goes on after the first of them.
  *           tag: the drill type of the threat, or "" when it has no name.
+ *           tried: the threat played all the same after the first of good, and how it fails. "" when that move makes it
+ *           impossible, or when best shows it.
  *   quiet   id, fen, rating, best, chance, mistake, punish   (best starts with the best move)
  *   win     id, fen, rating, tag, solution
  */
@@ -48,7 +52,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { Chess } from "chess.js";
 import { Engine } from "./defend-engine.mjs";
-import { after, ahead, chanceOf, legalMoves, looks, LOOSE, passed, payoff, quietProblem, RULES, tacticTag, tellingTag, threatProblem, wayOf, winProblem } from "./defend-rules.mjs";
+import { after, ahead, chanceOf, legalMoves, looks, LOOSE, passed, payoff, quietProblem, refuted, RULES, tacticTag, threatProblem, wayOf, winProblem, winTag, withQueens } from "./defend-rules.mjs";
 
 const DRILLS = fileURLToPath(new URL("../public/drills/", import.meta.url));
 const OUT = fileURLToPath(new URL("../public/defend/", import.meta.url));
@@ -202,7 +206,7 @@ function pickLike(list, count, traits, goal) {
   return out;
 }
 
-const threatLine = (p) => payoff(passed(p.fen), confirm(p).pass[0]);
+const threatLine = (p) => withQueens(passed(p.fen), payoff(passed(p.fen), confirm(p).pass[0]));
 /**
  * What a threat trains: the tactic, the way to stop it and the piece that does, in an even mix. The rating says how hard
  * the punishment in the game was to see, so it fits best when that began with the threat: those are preferred.
@@ -256,13 +260,23 @@ for (let band = FROM; band < TO; band += 100) {
   // The engine only looks at wins that could be picked.
   const goal = likeThese([...found.threat, ...found.quiet]);
   const normal = all.filter((p) => bandOf(p) === band && !used.has(p.id)).map(toSolve).filter((p) => ahead(p.fen) >= 0 && askable(p.fen) && isNew(p));
-  const tries = pickLike(normal, 5 * wanted.win, appearance, goal);
-  win = await run("win", tries, (engine, p) => look(engine, p.fen, 15, 2));
-  const wins = tries.filter((p) => !winProblem({ ...p, ...win(p) }));
+  const candidates = pickLike(normal, 5 * wanted.win, appearance, goal);
+  win = await run("win", candidates, (engine, p) => look(engine, p.fen, 15, 2));
+  const wins = candidates.filter((p) => !winProblem({ ...p, ...win(p) }));
   found.win = pickLike(wins, wanted.win, appearance, goal);
   console.log(band, `threat ${found.threat.length} of ${threats.length}, quiet ${found.quiet.length} of ${quiet.length}, win ${found.win.length} of ${wins.length}`);
   for (const kind in found) picked[kind].push(...found[kind]);
 }
+
+// ── 5. Refute ───────────────────────────────────────────────────────────────
+
+/** The right move and the threat are part of the key: when a rule changes them, it is another question. */
+const tries = picked.threat.map((p) => ({ p, key: [p.id, confirm(p).here[0].move, ...threatLine(p)].join(" ") }));
+const refute = await run("refute", tries, async (engine, { p }) => ({
+  line: await refuted(p.fen, confirm(p).here[0].move, threatLine(p), async (fen) => (await engine.search(fen, { depth: 16 }))[0]),
+}));
+const tried = new Map(tries.map((t) => [t.p.id, refute(t).line ?? []]));
+console.log(`${[...tried.values()].filter((line) => line.length > 0).length} threats can be tried after the right move`);
 
 // ── The files ───────────────────────────────────────────────────────────────
 
@@ -271,14 +285,17 @@ const percent = (chance) => Math.round(chance);
 const rows = {
   threat: (p) => {
     const { here, pass } = confirm(p);
+    const best = withQueens(p.fen, here[0].pv.slice(0, LINE));
+    const good = [...new Set([best[0], ...holds(confirm(p)).flatMap((uci) => withQueens(p.fen, [uci]))])];
+    const again = withQueens(after(p.fen, best[0]), tried.get(p.id)).join(" ");
     return [
-      p.id, p.fen, p.rating, tacticTag(passed(p.fen), pass[0], p), threatLine(p).join(" "), holds(confirm(p)).join(" "), here[0].pv.slice(1, LINE).join(" "),
-      percent(chanceOf(here[0])), percent(100 - chanceOf(pass[0])), p.mistake, p.moves.slice(1).join(" "),
+      p.id, p.fen, p.rating, tacticTag(passed(p.fen), pass[0], p), threatLine(p).join(" "), good.join(" "), best.slice(1).join(" "),
+      percent(chanceOf(here[0])), percent(100 - chanceOf(pass[0])), p.mistake, p.moves.slice(1).join(" "), best.slice(1).join(" ").startsWith(again) ? "" : again,
     ];
   },
   quiet: (p) => [p.id, p.fen, p.rating, confirm(p).here[0].pv.slice(0, LINE).join(" "), percent(chanceOf(confirm(p).here[0])), p.mistake, p.moves.slice(1).join(" ")],
   // The tags belong to the whole puzzle, so they don't fit one that starts later.
-  win: (p) => [p.id, p.fen, p.rating, p.key ? tacticTag(p.fen, win(p).here[0]) : tellingTag(p.tags), p.solution.join(" ")],
+  win: (p) => [p.id, p.fen, p.rating, p.key ? tacticTag(p.fen, win(p).here[0]) : winTag(p.tags, p.fen, p.solution[0]), p.solution.join(" ")],
 };
 mkdirSync(opt.out, { recursive: true });
 for (const kind in rows) {
