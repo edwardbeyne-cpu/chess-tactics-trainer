@@ -382,11 +382,44 @@ export interface TacticBoardProps {
   nextLabel?: string;
   /** No countdown here, whatever the puzzle settings say. */
   untimed?: boolean;
+  /** Which side is at the bottom. Without it, the side to move. */
+  orientation?: "white" | "black";
+  /** Shown while the player is thinking. */
+  arrows?: Array<{ from: string; to: string; brush?: string }>;
+  /** Adds a field to type a move in. It only shows up when the Tab key gets there. */
+  typing?: boolean;
+}
+
+/** For players without a mouse or a touch screen. */
+function TypeMove({ fen, onMove }: { fen: string; onMove: (from: string, to: string) => void }) {
+  const [text, setText] = useState("");
+  const [wrong, setWrong] = useState(false);
+  function play(e: React.FormEvent) {
+    e.preventDefault();
+    let move: { from: string; to: string };
+    try { move = new Chess(fen).move(text.trim()); } catch { setWrong(true); return; }
+    setText("");
+    onMove(move.from, move.to);
+  }
+  return (
+    <form onSubmit={play} className="type-move" style={{ fontSize: "0.88rem", color: "#cbd5e1" }}>
+      <style>{`.type-move:not(:focus-within) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }`}</style>
+      <label>
+        Type a move, like Nf3, and press Enter:{" "}
+        <input
+          value={text} onChange={(e) => { setText(e.target.value); setWrong(false); }} aria-invalid={wrong}
+          autoComplete="off" autoCapitalize="none" spellCheck={false}
+          style={{ width: "5.5rem", backgroundColor: "#0d1621", color: "#e2e8f0", border: `1px solid ${wrong ? "#ef4444" : "#3a4a6a"}`, borderRadius: "6px", padding: "0.4rem 0.5rem", font: "inherit" }}
+        />
+      </label>
+      <span role="status" style={{ color: "#fca5a5" }}>{wrong ? " That move isn't possible here." : ""}</span>
+    </form>
+  );
 }
 
 export function TacticBoard({
   puzzleData, ratingLabel, onResult, onAdvance, onRetry, onCctUnlocked, showAnalysis = false, onAnalyzeClick, quiet = false,
-  accept, checkMove, prompt, arrivedBy, nextLabel = "Next Puzzle", untimed = false,
+  accept, checkMove, prompt, arrivedBy, nextLabel = "Next Puzzle", untimed = false, orientation: bottom, arrows, typing = false,
 }: TacticBoardProps) {
   const [fen, setFen] = useState(puzzleData.fen);
   const [moveIndex, setMoveIndex] = useState(0);
@@ -545,7 +578,7 @@ export function TacticBoard({
 
   const { boardWidth, isDesktop } = useBoardSize();
 
-  const orientation = puzzleData.fen.includes(" b ") ? "black" : "white";
+  const orientation = bottom ?? (sideToMove === "Black" ? "black" : "white");
 
   function takeHint() {
     if (status !== "solve") return;
@@ -908,7 +941,7 @@ export function TacticBoard({
           {/* Puzzle info */}
           <div style={{ color: "#475569", fontSize: "0.75rem", display: "flex", flexDirection: "column", gap: "0.2rem" }}>
             <div>{ratingLabel ?? <>Rating: <span style={{ color: "#94a3b8" }}>{puzzleData.rating}</span></>}</div>
-            <div>{orientation === "white" ? "White to move" : "Black to move"}</div>
+            <div>{sideToMove} to move</div>
           </div>
         </div>
       )}
@@ -1007,7 +1040,7 @@ export function TacticBoard({
                 );
               }
             }
-            const merged = [...scaffolding, ...hint];
+            const merged = [...scaffolding, ...(status === "solve" ? arrows ?? [] : []), ...hint];
             return merged.length > 0 ? merged : undefined;
           })()}
         />
@@ -1076,6 +1109,8 @@ export function TacticBoard({
         </div>
       )}
       </div>
+
+      {typing && status === "solve" && cctComplete && <TypeMove fen={fen} onMove={handleMove} />}
 
       {/* Phone: hint and study buttons (the desktop has them in the left column) */}
       {!isDesktop && (
@@ -1297,7 +1332,7 @@ export function TacticBoard({
         <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", fontSize: "0.78rem", color: "#475569" }}>
           <span>{ratingLabel ?? <>Rating: <span style={{ color: "#94a3b8" }}>{puzzleData.rating}</span></>}</span>
           <span>•</span>
-          <span>{orientation === "white" ? "White to move" : "Black to move"}</span>
+          <span>{sideToMove} to move</span>
         </div>
       )}
       </div>{/* end right column */}

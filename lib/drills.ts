@@ -291,7 +291,8 @@ const WELL_BELOW = 100;
 /** Compares a type's drill rating with the other types that were drilled enough. */
 function drillGap(id: string, stats: Map<string, DrillStats>): Evidence["drills"] {
   const own = stats.get(id);
-  const others = [...stats].filter(([type, s]) => type !== id && s.tried >= DRILLED_ENOUGH).map(([, s]) => s.rating);
+  // The log also has the exercises of the Defend page (lib/defend.ts). Those are no drills.
+  const others = [...stats].filter(([type, s]) => type !== id && drillType(type) && s.tried >= DRILLED_ENOUGH).map(([, s]) => s.rating);
   if (!own || own.tried < DRILLED_ENOUGH || others.length < 2) return null;
   const average = Math.round(others.reduce((a, b) => a + b, 0) / others.length);
   return average - own.rating >= WELL_BELOW ? { rating: own.rating, others: average } : null;
@@ -325,8 +326,8 @@ export function recommend(f: Findings, stats: Map<string, DrillStats>, max = 3):
 // ── A round ─────────────────────────────────────────────────────────────────
 
 export const ROUND_SIZE = 20;
-/** Missed puzzles whose wait is over that open a new round. */
-const CARRY_OVER = 5;
+/** The part of a new round that can be missed puzzles whose wait is over. They come first. */
+const CARRY_OVER = 1 / 4;
 /** Aim for about three out of four right: hard enough to learn from, easy enough to repeat a lot. */
 const BEST_FIT = [-300, -50] as const;
 /** Still useful. Puzzles in here are repeated before the drill turns to ones that are far too easy or hard. */
@@ -349,12 +350,15 @@ export interface Round {
 /** Missed puzzles that have waited long enough. */
 export const readyMissed = (stats: DrillStats | undefined, now = Date.now()): MissedDrill[] => (stats?.missed ?? []).filter((m) => m.dueAt <= now);
 
-export function newRound(type: string, stats: DrillStats | undefined, level: number, pool: Pool, onlyMissed = false): Round {
+/** What choosing the next one looks at. Any map of puzzles or positions with these works. */
+interface Rated { id: string; rating: number }
+
+export function newRound(type: string, stats: DrillStats | undefined, level: number, pool: Map<string, Rated>, onlyMissed = false, size = ROUND_SIZE): Round {
   const ready = readyMissed(stats).map((m) => m.id).filter((id) => pool.has(id));
   return {
     type, onlyMissed, first: [], skipped: [],
-    size: onlyMissed ? ready.length : ROUND_SIZE,
-    carry: onlyMissed ? ready : ready.slice(0, CARRY_OVER),
+    size: onlyMissed ? ready.length : size,
+    carry: onlyMissed ? ready : ready.slice(0, Math.ceil(size * CARRY_OVER)),
     ratingBefore: stats?.rating ?? level,
   };
 }
@@ -363,9 +367,9 @@ export function newRound(type: string, stats: DrillStats | undefined, level: num
  * The next puzzle, or null when the round is over. `busy` are the puzzles of
  * the training sets: those are never used here.
  */
-export function nextInRound(
-  round: Round, pool: Pool, rating: number, busy: Set<string>, drills = loadDrills(), random = Math.random
-): DrillPuzzle | null {
+export function nextInRound<P extends Rated>(
+  round: Round, pool: Map<string, P>, rating: number, busy: Set<string>, drills = loadDrills(), random = Math.random
+): P | null {
   if (round.first.length >= round.size) return null;
   const carried = round.carry.find((id) => !round.first.some((f) => f.id === id) && !round.skipped.includes(id));
   if (carried) return pool.get(carried) ?? null;
@@ -375,9 +379,9 @@ export function nextInRound(
   const out = new Set([...round.first.map((f) => f.id), ...round.skipped, ...missed.map((m) => m.id), ...busy]);
   const lastAt = new Map(drills.log.map((e) => [e[2], e[0]]));
   const free = [...pool.values()].filter((p) => !out.has(p.id));
-  const within = ([from, to]: readonly [number, number]) => (p: DrillPuzzle) => p.rating >= rating + from && p.rating <= rating + to;
+  const within = ([from, to]: readonly [number, number]) => (p: P) => p.rating >= rating + from && p.rating <= rating + to;
   const fresh = free.filter((p) => !lastAt.has(p.id));
-  const any = (list: DrillPuzzle[]) => list[Math.floor(random() * list.length)];
+  const any = (list: P[]) => list[Math.floor(random() * list.length)];
 
   for (const fit of [BEST_FIT, GOOD_FIT]) {
     const list = fresh.filter(within(fit));
@@ -395,11 +399,11 @@ export function fitting(pool: Pool, rating: number): number {
   return [...pool.values()].filter((p) => p.rating >= rating + GOOD_FIT[0] && p.rating <= rating + GOOD_FIT[1]).length;
 }
 
-export function afterResult(round: Round, id: string, clean: boolean, ms: number): Round {
+export function afterResult<R extends Round>(round: R, id: string, clean: boolean, ms: number): R {
   if (round.first.some((f) => f.id === id)) return round;
   return { ...round, first: [...round.first, { id, clean, ms, ...(round.carry.includes(id) && { earlier: true }) }] };
 }
 
-export function afterSkip(round: Round, id: string): Round {
+export function afterSkip<R extends Round>(round: R, id: string): R {
   return { ...round, skipped: [...round.skipped, id] };
 }

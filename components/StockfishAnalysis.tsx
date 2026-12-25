@@ -13,14 +13,14 @@ import { Chess } from "chess.js";
 import ChessBoard from "./ChessBoard";
 import { LiveEngine, type LiveLine } from "@/lib/stockfish-client";
 
-interface Step {
+export interface Step {
   uci: string;
   san: string;
   fen: string; // after the move
 }
 
 /** Replay UCI moves from `fen`, stopping at the first illegal one. */
-function replay(fen: string, moves: string[]): Step[] {
+export function replay(fen: string, moves: string[]): Step[] {
   const steps: Step[] = [];
   try {
     const c = new Chess(fen);
@@ -66,7 +66,7 @@ const NAV_BUTTON: React.CSSProperties = {
   borderRadius: "8px", color: "#e2e8f0", fontSize: "1rem", cursor: "pointer",
 };
 
-function MoveRow({ startFen, steps, active, accent, onPick }: {
+export function MoveRow({ startFen, steps, active, accent, onPick }: {
   startFen: string;
   steps: Step[];
   /** How many of these moves are on the board right now. */

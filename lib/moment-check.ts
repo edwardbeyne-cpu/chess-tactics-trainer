@@ -41,23 +41,31 @@ export class MoveCheck {
    * win chance of `chance`. False when the engine can't say: the list then decides.
    */
   async isGood(fen: string, move: string, best: string, chance: number): Promise<boolean> {
+    return (await this.judge(fen, move, best, chance)) ?? false;
+  }
+
+  /**
+   * The same, with room for `slack` points of win chance, and null when the
+   * engine can't say. Without a known `chance` the best move is searched too.
+   */
+  async judge(fen: string, move: string, best: string, chance: number | null, slack = NEARLY): Promise<boolean | null> {
     this.warm();
     if (!this.ready) {
-      if (this.waited) return false;
+      if (this.waited) return null;
       try {
         await within(GIVE_UP_MS, this.starting!);
       } catch {
         this.waited = true; // it may still get there for a later move
-        return false;
+        return null;
       }
     }
     try {
       const own = await this.chanceAfter(fen, move);
-      if (own >= chance - NEARLY) return true;
-      return own >= chance - NEARLY - DOUBT && own >= (await this.chanceAfter(fen, best)) - NEARLY;
+      if (own >= (chance ?? 100) - slack) return true;
+      return (chance === null || own >= chance - slack - DOUBT) && own >= (await this.chanceAfter(fen, best)) - slack;
     } catch {
       this.dispose(); // it hangs: the next move gets a new one
-      return false;
+      return null;
     }
   }
 

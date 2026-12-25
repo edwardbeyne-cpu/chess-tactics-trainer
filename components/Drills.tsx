@@ -35,7 +35,7 @@ const QUIET: React.CSSProperties = {
 const H1: React.CSSProperties = { color: "#e2e8f0", fontSize: "1.45rem", fontWeight: 800, margin: "0 0 0.35rem", lineHeight: 1.25 };
 const TEXT: React.CSSProperties = { color: "#94a3b8", lineHeight: 1.55, margin: 0 };
 
-const percent = (part: number, whole: number) => `${Math.round((part / whole) * 100)}%`;
+export const percent = (part: number, whole: number) => `${Math.round((part / whole) * 100)}%`;
 const linkTo = (type: DrillType) => `/app/drills?type=${type.id}`;
 
 interface Data {
@@ -88,10 +88,10 @@ export default function Drills() {
     : <Overview data={data} />;
 }
 
-function NotLoaded({ onAgain }: { onAgain: () => void }) {
+export function NotLoaded({ onAgain, what = "puzzles" }: { onAgain: () => void; what?: string }) {
   return (
     <div style={{ ...CARD, maxWidth: "480px", margin: "2rem auto 0" }}>
-      <p style={{ ...TEXT, marginBottom: "1rem" }}>The puzzles couldn&apos;t be loaded. Check your connection.</p>
+      <p style={{ ...TEXT, marginBottom: "1rem" }}>The {what} couldn&apos;t be loaded. Check your connection.</p>
       <button style={PRIMARY} onClick={onAgain}>Try again</button>
     </div>
   );
@@ -353,7 +353,7 @@ function Intro({ type, data, stats, supply, onStart }: {
   );
 }
 
-function Fact({ label, value, note }: { label: string; value: string; note?: string }) {
+export function Fact({ label, value, note }: { label: string; value: string; note?: string }) {
   return (
     <div>
       <dt style={{ color: "#94a3b8", fontSize: "0.82rem" }}>{label}</dt>
