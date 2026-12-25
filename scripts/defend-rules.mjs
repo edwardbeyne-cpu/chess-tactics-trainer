@@ -46,7 +46,7 @@ export function material(c, color) {
 
 /** What the side to move nets by taking on `square`, with both sides taking back only while it pays. */
 function takes(c, square) {
-  const captures = c.moves({ verbose: true }).filter((m) => m.to === square && m.captured);
+  const captures = c.attackers(square, c.turn()).flatMap((from) => c.moves({ square: from, verbose: true })).filter((m) => m.to === square && m.captured);
   if (captures.length === 0) return 0;
   const m = captures.reduce((a, b) => (WORTH[b.piece] < WORTH[a.piece] ? b : a));
   c.move(m);
@@ -72,106 +72,214 @@ export function wins(fen, pv, enough = 2) {
     if (m.promotion && m.color === us) promotes = true;
     const net = m.captured ? takes(c, m.to) : 0;
     gains.push(material(c, us) - start + (c.turn() === us ? net : -net));
-    if (c.isGameOver()) break;
   }
   let at = gains.length;
   while (at > 0 && gains[at - 1] >= enough) at--;
   return { gain: gains.at(-1) ?? 0, at: at + 1, promotes, mates: c.isCheckmate() && c.turn() !== us };
 }
 
-export const legalMoves = (fen) => new Chess(fen).moves({ verbose: true }).map((m) => m.lan);
+export const legalMoves = (fen) => new Chess(fen).moves().length;
 /** Promoting to a rook instead of a queen is not another idea. */
 const squares = (uci) => uci.slice(0, 4);
+const mates = (line) => line.mate !== null && line.mate > 0;
+
+// ── Rules ───────────────────────────────────────────────────────────────────
 
 export const RULES = {
-  /** Still a game after the right move, and not simply won. */
-  chance: [35, 70],
+  /** Still a game after the right move: not lost, and not simply won. */
+  chance: [30, 80],
   /** What ignoring the threat costs, in points of win chance. */
-  threatCosts: 25,
-  /** Any other move of the opponent may cost at most this share of it, so that there is one thing to see. */
-  otherThreat: 0.6,
-  /** A move holds when it is this close to the best. At most `holdMax` do, and the next one is `gap` worse. */
+  threatCosts: 20,
+  /**
+   * There has to be one thing to see. Another move of the opponent costs at most this share of it, or it is just as
+   * strong (see `asStrong`) and then the app takes it for an answer. In between, a player would be told off for a fair answer.
+   */
+  otherThreat: 0.55,
+  /** The threat pays off within this many half moves. Longer mates than `mateIn` are nothing a player sees coming. */
+  pays: 5,
+  mateIn: 3,
+  /**
+   * A move holds when it is this close to the best. At most `holdMax` do, and one in four of all moves. The next one is `gap`
+   * worse than the best and `step` worse than the last that holds.
+   */
   hold: 8,
   holdMax: 4,
-  gap: 20,
-  /** Quiet: passing costs next to nothing, and this many moves are fine. */
+  holdShare: 0.25,
+  /** With fewer moves than this there is not much to choose. */
+  fewest: 8,
+  gap: 16,
+  step: 10,
+  /** The right move may win this much material. More, and it is a position to win. */
+  gain: 0,
+  /** Quiet: passing costs next to nothing, and many moves are fine. */
   quietPass: 8,
-  quietHold: 7,
+  quietHold: 8,
   quietFine: 6,
-  quietChance: [35, 66],
+  /** Quiet: moves between fine and clearly bad, as a share of all. Calling those right or wrong would be unfair. */
+  quietGray: 0.15,
   /** The mistake of the real game costs at least this. */
   mistake: 20,
 };
 
 /** Loose enough for the quick search, which sees less. */
 export const LOOSE = {
-  ...RULES, chance: [28, 78], threatCosts: 18, otherThreat: 0.8, hold: 9, holdMax: 5, gap: 13,
-  quietPass: 11, quietHold: 10, quietFine: 5, quietChance: [32, 70], mistake: 15,
+  ...RULES, chance: [25, 84], threatCosts: 16, otherThreat: 1, pays: 7, hold: 9, holdMax: 5, holdShare: 0.34, gap: 13, step: 5, gain: 1,
+  quietPass: 11, quietHold: 10, quietFine: 5, mistake: 15,
 };
+
+/** Whether a threat costs so nearly as much as the worst one that lib/defend.ts takes it for an answer too, with a little to spare. */
+const asStrong = (cost, worst) => cost >= worst - Math.max(5, Math.min(worst / 3, worst - 20)) + 2;
+
+/** Null when the position is a good threat to stop, or the reason why it isn't. */
+export function threatProblem({ fen, here, pass, mistake }, r = RULES) {
+  if (!pass?.length || here.length < 2) return "no lines";
+  const best = chanceOf(here[0]);
+  if (best < r.chance[0] || best > r.chance[1]) return "not a game";
+  const costs = best - (100 - chanceOf(pass[0]));
+  if (costs < r.threatCosts) return "no threat";
+  const won = wins(passed(fen), pass[0].pv);
+  if (mates(pass[0]) ? pass[0].mate > r.mateIn : won.gain < 2 || won.at > r.pays) return "nothing to see";
+  const rivals = pass.filter((l) => squares(l.move) !== squares(pass[0].move)).map((l) => best - (100 - chanceOf(l))).filter((cost) => cost > r.otherThreat * costs);
+  if (rivals.length > 1 || (rivals[0] && !asStrong(rivals[0], costs))) return "two threats";
+  const good = here.filter((l) => chanceOf(l) >= best - r.hold);
+  const legal = legalMoves(fen);
+  if (legal < r.fewest) return "hardly a choice";
+  if (good.length > r.holdMax || good.length > r.holdShare * legal || (good.length === here.length && legal > here.length)) return "many moves hold";
+  if (here[good.length] && chanceOf(here[good.length]) > Math.min(best - r.gap, chanceOf(good.at(-1)) - r.step)) return "a slope";
+  if (wins(fen, here[0].pv).gain > r.gain) return "wins something";
+  if (good.some((l) => l.move === mistake)) return "the mistake holds";
+  return null;
+}
+
+/** The same for a position in which nothing is going on. `every` has all moves, when that was looked at. */
+export function quietProblem({ fen, here, pass, every }, r = RULES) {
+  if (!pass?.length) return "no lines";
+  const best = chanceOf(here[0]);
+  if (best < r.chance[0] || best > r.chance[1]) return "not a game";
+  if (best - (100 - chanceOf(pass[0])) > r.quietPass) return "a threat";
+  const nul = passed(fen);
+  if (pass.some((l) => mates(l) || wins(nul, l.pv, 1).gain > 0)) return "a threat";
+  const moves = every ?? here;
+  if (moves.filter((l) => chanceOf(l) >= chanceOf(moves[0]) - r.quietHold).length < r.quietFine) return "few moves are fine";
+  if (here.slice(0, 3).some((l) => wins(fen, l.pv, 1).gain > 0)) return "wins something";
+  if (every && every.filter((l) => chanceOf(l) < chanceOf(every[0]) - 10 && chanceOf(l) > chanceOf(every[0]) - 17).length > r.quietGray * every.length) return "a slope";
+  return null;
+}
+
+/** For a normal puzzle: one winning move, and nothing of the opponent's to worry about first. `fen` is where the player moves. */
+export function winProblem({ fen, here, pass, solution }) {
+  if (!here?.length || !pass?.length) return "no lines";
+  if (here[0].move !== solution[0]) return "another best move";
+  if (chanceOf(here[0]) < 75) return "not winning";
+  if (here[1] && chanceOf(here[1]) > chanceOf(here[0]) - 20) return "two ways to win";
+  if (!mates(here[0]) && wins(fen, here[0].pv).gain < 2) return "nothing to see";
+  const nul = passed(fen);
+  if (pass.some((l) => mates(l) || wins(nul, l.pv).gain >= 2)) return "a threat too";
+  return null;
+}
+
+// ── What is stored ──────────────────────────────────────────────────────────
+
+/** The threat up to where it has paid off, trades finished, so that the line shows that and nothing else. */
+export function payoff(fen, line) {
+  if (mates(line)) return line.pv.slice(0, 2 * line.mate - 1);
+  const c = new Chess(fen);
+  const moves = line.pv.map((uci) => play(c, uci)).filter(Boolean);
+  let end = Math.min(wins(fen, line.pv).at, moves.length);
+  if (end % 2 === 0 && end < moves.length) end++; // the opponent has the last word
+  while (moves[end - 1].captured && moves[end]?.captured && moves[end].to === moves[end - 1].to) end++;
+  return line.pv.slice(0, end);
+}
+
+/** Lichess tags that name one clear idea, the most telling first. The others say little about a single move. */
+const TELLING = [
+  "smotheredMate", "backRankMate", "doubleCheck", "discoveredCheck", "fork", "skewer", "pin", "discoveredAttack", "trappedPiece", "xRayAttack",
+  "interference", "intermezzo", "deflection", "attraction", "capturingDefender", "clearance", "advancedPawn", "hangingPiece",
+  "mateIn1", "mateIn2", "mateIn3", "sacrifice", "exposedKing", "kingsideAttack", "queensideAttack", "quietMove", "zugzwang", "defensiveMove",
+];
+export const tellingTag = (tags) => TELLING.find((t) => tags.includes(t)) ?? "";
 
 const DRILL_OF = {
   "Fork": "fork", "Pin": "pin", "Skewer": "skewer", "Discovered Attacks": "discoveredAttack", "Discovered Checks": "discoveredCheck",
   "Back Rank Mates": "backRankMate", "Smothered Mates": "smotheredMate", "Promotion": "advancedPawn",
 };
 
-/** The name of the tactic in a line, as in the drills. Empty when there is no name for it. */
-export function tagOf(fen, line) {
-  const name = tacticIn(fen, line.pv, line.mate);
-  if (name === "Checkmates") return line.mate <= 3 ? `mateIn${line.mate}` : "";
-  if (name) return DRILL_OF[name] ?? "";
+/** Whether a line ends with a rook or queen giving mate from afar along the first rank, to a king behind its own pawns. */
+function backRank(fen, pv) {
   const c = new Chess(fen);
-  const m = play(c, line.pv[0]);
-  return m?.captured && WORTH[m.captured] - takes(c, m.to) >= 2 ? "hangingPiece" : "";
+  let last = null;
+  for (const uci of pv) last = play(c, uci) ?? last;
+  if (!c.isCheckmate() || !"rq".includes(last.promotion ?? last.piece)) return false;
+  const us = c.turn();
+  const king = c.findPiece({ type: "k", color: us })[0];
+  if (king[1] !== (us === "w" ? "1" : "8") || last.to[1] !== king[1] || Math.abs(last.to.charCodeAt(0) - king.charCodeAt(0)) < 2) return false;
+  const ahead = [-1, 0, 1].map((d) => String.fromCharCode(king.charCodeAt(0) + d) + (us === "w" ? "2" : "7"));
+  return ahead.filter((at) => { const p = c.get(at); return p?.type === "p" && p.color === us; }).length >= 2;
 }
 
-/** Null when the position is a good threat to stop, or the reason why it isn't. */
-export function threatProblem(p, r = RULES) {
-  const { fen, here, pass } = p;
-  if (!pass?.length || here.length < 2) return "no lines";
-  const best = chanceOf(here[0]);
-  if (best < r.chance[0] || best > r.chance[1]) return "not a game";
-  const left = 100 - chanceOf(pass[0]);
-  const costs = best - left;
-  if (costs < r.threatCosts) return "no threat";
-  const nul = passed(fen);
-  const mate = pass[0].mate !== null && pass[0].mate > 0;
-  const won = wins(nul, pass[0].pv);
-  if (mate ? pass[0].mate > 3 : won.gain < 2 || won.at > 5) return "nothing to see";
-  const rival = pass.find((l) => squares(l.move) !== squares(pass[0].move));
-  if (rival && best - (100 - chanceOf(rival)) > r.otherThreat * costs) return "two threats";
-  const good = here.filter((l) => chanceOf(l) >= best - r.hold);
-  if (good.length > r.holdMax) return "many moves hold";
-  const next = here[good.length];
-  if (next && chanceOf(next) > best - r.gap) return "a slope";
-  if (!next && legalMoves(fen).length > here.length) return "many moves hold";
-  if (wins(fen, here[0].pv).gain > 1) return "wins something";
-  if (good.some((l) => l.move === p.mistake)) return "the mistake holds";
-  return null;
+/** Tags that say what a line does. The rest ("kingside attack", "quiet move") would only explain the puzzle as a whole. */
+const NAMES_A_THREAT = new Set(["smotheredMate", "doubleCheck", "discoveredCheck", "fork", "skewer", "pin", "discoveredAttack", "trappedPiece", "xRayAttack", "interference", "deflection", "attraction", "capturingDefender", "clearance", "advancedPawn", "hangingPiece"]);
+
+/**
+ * The drill type of the threat, or empty when there is no safe name for it: a
+ * wrong name teaches something wrong. `puzzle` is what happened in the game.
+ * When that began the same way, only its tags count.
+ */
+export function threatTag(fen, line, puzzle) {
+  const pv = payoff(fen, line);
+  if (mates(line)) {
+    const smothered = tacticIn(fen, pv, line.mate) === "Smothered Mates";
+    return smothered ? "smotheredMate" : backRank(fen, pv) ? "backRankMate" : `mateIn${line.mate}`;
+  }
+  const c = new Chess(fen);
+  const m = play(c, pv[0]);
+  const free = m.captured && WORTH[m.captured] >= 3 && takes(c, m.to) === 0;
+  const name = DRILL_OF[tacticIn(fen, line.pv, line.mate)] ?? "";
+  if (puzzle.moves.slice(1, 4).every((uci, i) => uci === line.pv[i])) {
+    const tags = puzzle.tags.filter((t) => NAMES_A_THREAT.has(t));
+    return tags.includes(name) ? name : free ? "hangingPiece" : tellingTag(tags);
+  }
+  return free ? "hangingPiece" : m.captured && m.captured !== "p" ? "" : name;
 }
 
-export function quietProblem(p, r = RULES) {
-  const { fen, here, pass } = p;
-  if (!pass?.length || here.length < r.quietFine) return "no lines";
-  const best = chanceOf(here[0]);
-  if (best < r.quietChance[0] || best > r.quietChance[1]) return "not a game";
-  if (best - (100 - chanceOf(pass[0])) > r.quietPass) return "a threat";
-  const nul = passed(fen);
-  if (pass.some((l) => wins(nul, l.pv).gain > 0 || (l.mate !== null && l.mate > 0))) return "a threat";
-  if (here.filter((l) => chanceOf(l) >= best - r.quietHold).length < r.quietFine) return "few moves are fine";
-  if (here.slice(0, 3).some((l) => wins(fen, l.pv).gain > 0)) return "wins something";
-  return null;
+// ── Variety and balance ─────────────────────────────────────────────────────
+
+/** How a move stops a threat. A rough sorting, only used to pick a mix. */
+export function wayOf(fen, threat, uci) {
+  const c = new Chess(fen);
+  const m = play(c, uci);
+  const line = new Chess(passed(fen));
+  const theirs = threat.map((u) => play(line, u)).filter((x) => x && x.color !== m.color);
+  if (m.captured && theirs.some((x) => x.from === m.to)) return "takes the attacker";
+  if (theirs.some((x) => x.captured && x.to === m.from) || (m.piece === "k" && threat.length > 1)) return "moves away";
+  if (c.inCheck()) return "counter-threat";
+  const between = (x) => {
+    const df = Math.sign(x.to.charCodeAt(0) - x.from.charCodeAt(0)), dr = Math.sign(x.to[1] - x.from[1]);
+    for (let f = x.from.charCodeAt(0) + df, r = Number(x.from[1]) + dr; f >= 97 && f <= 104 && r >= 1 && r <= 8; f += df, r += dr) {
+      const at = String.fromCharCode(f) + r;
+      if (at === m.to) return true;
+      if (at === x.to) return false;
+    }
+    return false;
+  };
+  if (theirs.some((x) => "brq".includes(x.piece) && between(x))) return "blocks";
+  const us = m.color;
+  const old = new Chess(fen);
+  if (theirs.some((x) => c.attackers(x.to, us).length > old.attackers(x.to, us).length)) return "guards";
+  return m.piece === "k" ? "moves away" : "other";
 }
 
-/** For a normal puzzle: one winning move, and nothing of the opponent's to worry about first. */
-export function winProblem(p) {
-  const { fen, here, pass, solution } = p;
-  if (!here?.length || !pass?.length) return "no lines";
-  if (here[0].move !== solution[0]) return "another best move";
-  if (chanceOf(here[0]) < 75) return "not winning";
-  if (here[1] && chanceOf(here[1]) > chanceOf(here[0]) - 20) return "two ways to win";
-  const won = wins(fen, here[0].pv);
-  if (!(here[0].mate > 0) && won.gain < 2) return "nothing to see";
-  const nul = passed(fen);
-  if (pass.some((l) => (l.mate !== null && l.mate > 0) || wins(nul, l.pv).gain >= 2)) return "a threat too";
-  return null;
+/** What could give away the kind of a position before the chess does. */
+export function looks(fen) {
+  const c = new Chess(fen);
+  const pieces = c.board().flat().filter(Boolean);
+  const bucket = (n, edges) => edges.filter((e) => n >= e).length;
+  return {
+    side: c.turn(),
+    men: bucket(pieces.length, [9, 14, 19, 24, 28]),
+    ahead: bucket(material(c, c.turn()), [-4, -2, 0, 1, 3, 5]),
+    move: bucket(c.moveNumber(), [10, 16, 22, 28, 36, 46]),
+    queens: pieces.filter((p) => p.type === "q").length,
+    choice: bucket(legalMoves(fen), [12, 22, 32, 42]),
+  };
 }
