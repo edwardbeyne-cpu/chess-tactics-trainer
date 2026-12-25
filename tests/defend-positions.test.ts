@@ -11,6 +11,8 @@ type Quiet = [id: string, fen: string, rating: number, best: string, chance: num
 type Win = [id: string, fen: string, rating: number, tag: string, solution: string];
 
 const read = <T>(kind: string) => JSON.parse(readFileSync(new URL(`../public/defend/${kind}.json`, import.meta.url), "utf8")) as T[];
+/** Thousands of moves are played here. */
+const SLOW = 30_000;
 const threats = read<Threat>("threat");
 const quiet = read<Quiet>("quiet");
 const wins = read<Win>("win");
@@ -92,7 +94,7 @@ describe("threats", () => {
       played(fen, `${mistake} ${punish}`);
       return (moves(threat).length === 0 && "no threat") || (moves(punish).length === 0 && "no punishment");
     })).toEqual([]);
-  });
+  }, SLOW);
 
   it("win material or give mate within three moves", () => {
     expect(broken(threats, ([, fen, , , threat]) => {
@@ -125,7 +127,7 @@ describe("quiet positions", () => {
       played(fen, `${mistake} ${punish}`);
       return (moves(best).length === 0 && "no best move") || (moves(best)[0] === mistake && "the mistake is best") || (moves(punish).length === 0 && "no punishment");
     })).toEqual([]);
-  });
+  }, SLOW);
 
   it("are still a game", () => {
     expect(quiet.filter((r) => r[4] < 30 || r[4] > 92).map((r) => r[0])).toEqual([]);
