@@ -3,8 +3,9 @@
  *
  *   speed        200 puzzles at or just above the player's level. Mastered = a
  *                clean solve in under 10 seconds.
- *   calculation  50 much harder puzzles, no time limit. Mastered = any clean
- *                solve.
+ *   calculation  50 harder and longer puzzles, no time limit. The player enters
+ *                the whole line before a piece moves: see lib/line.ts.
+ *                Mastered = any clean solve.
  *   own          Imported puzzles from the player's own games.
  *
  * How a set is worked through:
@@ -21,7 +22,7 @@
  *      sets do not wait for it.
  *
  * Reviews are always served before new practice. Puzzles never repeat across
- * sets, and each new set starts at a higher rating than the last.
+ * sets, and each new set is built for a higher level than the last.
  */
 
 import { Chess } from "chess.js";
@@ -857,6 +858,14 @@ function pickFromCache(
   return out.sort((a, b) => a.rating - b.rating);
 }
 
+/** An easy way into a calculation set: every extra move to see counts like this many rating points. */
+const EXTRA_MOVE = 60;
+
+function shortestFirst(puzzles: WoodpeckerPuzzle[]): WoodpeckerPuzzle[] {
+  const effort = (p: WoodpeckerPuzzle) => p.rating + EXTRA_MOVE * p.solution.length;
+  return puzzles.sort((a, b) => effort(a) - effort(b));
+}
+
 /** Same position = same puzzle, whichever analysis run found it. */
 function positionKey(fen: string): string {
   return fen.split(" ").slice(0, 4).join(" ");
@@ -916,10 +925,14 @@ function anchorRating(store: WoodpeckerStore, kind: SetKind): number {
   return Math.min(Math.max(getTacticsRatingData().tacticsRating || 0, last.targetRating + 100), last.targetRating + 200);
 }
 
+/** A calculation set starts this far above the level, and ends this far above it. */
+const CALC_FROM = 150;
+const CALC_TO = 450;
+
 /** The ratings a set spans. The first speed set climbs from easy to hard; later ones go on from there. */
 function bandFor(kind: SetKind, level: number, first: boolean): { floor: number; ceiling: number } {
-  // Much harder than speed puzzles.
-  if (kind === "calculation") return { floor: level + 400, ceiling: level + 700 };
+  // Harder than speed puzzles. Not by more: seeing a whole line in the head is much harder than playing it move by move.
+  if (kind === "calculation") return { floor: level + CALC_FROM, ceiling: level + CALC_TO };
   return first
     ? { floor: Math.max(LOWEST_FLOOR, roundTo50(level - RAMP_BELOW)), ceiling: roundTo50(level + RAMP_ABOVE) }
     : { floor: level, ceiling: level + 200 };
@@ -945,11 +958,11 @@ export async function generateSet(store: WoodpeckerStore, kind: SetKind): Promis
     puzzles = spreadThrough(fromCache, own);
   } else {
     // Longer too: prefer lines with 3+ player moves.
-    puzzles = pickFromCache(cache, CALC_SET_SIZE, floor, ceiling, used, {
+    puzzles = shortestFirst(pickFromCache(cache, CALC_SET_SIZE, floor, ceiling, used, {
       weakThemes: [],
       weakShare: 0,
       minMoves: 6,
-    });
+    }));
   }
 
   const set: WoodpeckerSet = {
@@ -1026,6 +1039,7 @@ async function swapUntried(
     weakShare: 0.5,
     minMoves: set.kind === "calculation" ? 6 : 2,
   });
+  if (set.kind === "calculation") shortestFirst(fresh);
   fresh.forEach((p, i) => { set.puzzles[slots[i]] = p; });
   set.ratingFloor = band.floor;
   set.ratingCeiling = band.ceiling;
@@ -1076,10 +1090,29 @@ export function levelOffer(set: WoodpeckerSet): LevelOffer | null {
   return { ...games, floor, ceiling: goal.ceiling, untried };
 }
 
+/** With more of a calculation set tried than this, it is the player's own, however hard. */
+const HARDLY_STARTED = 10;
+/** Closer to where a new set would start than this, a swap changes too little. */
+const FAR_ABOVE = 150;
+
+/**
+ * For a calculation set from when they were built much harder, because the
+ * pieces moved while solving: the ratings its untried part would get now. Asked
+ * once, and only while the set is hardly started.
+ */
+export function gentlerOffer(set: WoodpeckerSet): Pick<LevelOffer, "level" | "floor" | "ceiling" | "untried"> | null {
+  if (set.kind !== "calculation" || set.completedAt || set.tunedAt) return null;
+  const level = playerLevel();
+  const goal = bandFor("calculation", level, true);
+  const untried = untriedSlots(set).length;
+  if (untried === 0 || set.puzzles.filter((p) => p.attempts > 0).length > HARDLY_STARTED || set.ratingFloor - goal.floor < FAR_ABOVE) return null;
+  return { level, ...goal, untried };
+}
+
 /** Take the offer. Returns how many puzzles were replaced. */
 export function matchLevel(store: WoodpeckerStore, setId: string): Promise<number> {
   return swapUntried(store, setId, (set) => {
-    const offer = levelOffer(set);
+    const offer = levelOffer(set) ?? gentlerOffer(set);
     return offer && { floor: offer.floor, ceiling: offer.ceiling, target: offer.level };
   });
 }

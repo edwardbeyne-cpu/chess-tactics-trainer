@@ -3,13 +3,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TacticBoard } from "@/components/TacticBoard";
 import Explain from "@/components/Explain";
+import LinePractice, { type LineStage } from "@/components/LinePractice";
 import MissedCard, { inDays, MissedResult, times } from "@/components/MissedCard";
+import { loadPuzzleSettings, savePuzzleSettings } from "@/components/PuzzleSettingsModal";
 import StockfishAnalysis from "@/components/StockfishAnalysis";
 import StudyMissed, { type StudyItem } from "@/components/StudyMissed";
 import { seconds, Stopwatch } from "@/components/Stopwatch";
 import { downloadFile, getDailyTargetSettings, recordActivityToday, updateTacticsRating } from "@/lib/storage";
 import { buildFullBackup } from "@/lib/backup";
+import { drillType } from "@/lib/drills";
 import { getAnalysisState, loadAnalysis, startAnalysis, subscribeAnalysis, type AnalysisState } from "@/lib/analysis-runner";
+import { loadDraft } from "@/lib/line";
+import { MoveCheck } from "@/lib/moment-check";
 import { getUsername } from "@/lib/profile";
 import { isLinked, isUpToDate, sync, useSyncStatus } from "@/lib/sync/client";
 import { hasSafetyCopies } from "@/lib/sync/local";
@@ -18,7 +23,7 @@ import { rememberStudied, rememberTried, studyOrder, triedMoves } from "@/lib/st
 import {
   BLOCK_SIZE, MISSED_WAIT_DAYS, REVIEW_DAYS,
   activeSet, addOwnGamePuzzles, blockCount, blockOf, blockPuzzles, daysUntil, defaultSet, deleteSet, difficultyAdvice, dueReviews, ensureActiveSets,
-  generateSet, gotBackCount, importOwnPuzzles, inMissed, isDue, isLearned, keepDifficulty, levelOffer, loadStore, markStudied, matchLevel, missCount, missedPuzzles,
+  generateSet, gentlerOffer, gotBackCount, importOwnPuzzles, inMissed, isDue, isLearned, keepDifficulty, levelOffer, loadStore, markStudied, matchLevel, missCount, missedPuzzles,
   nextMissed, nextUp, practiceLeft, puzzleStatus, recordAttempt,
   savingWorks, setMasteryRule, setName, setRule, setsOfKind, shiftDifficulty, skipPuzzle, solvedToday, summarize, timeLimitRestartsReviews,
   unlockedBlocks,
@@ -49,6 +54,8 @@ const QUIET: React.CSSProperties = {
 };
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** "42.1s", or "2 min 35 s": a calculation puzzle can take a while. */
+const took = (ms: number) => (ms < 60_000 ? seconds(ms) : `${Math.floor(ms / 60_000)} min ${Math.floor((ms % 60_000) / 1000)} s`);
 const themeLabel = (t: string) => t.replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase()).trim();
 
 // ── Pieces ──────────────────────────────────────────────────────────────────
@@ -132,7 +139,7 @@ function BlockGrid({ set, block, currentIndex, onPick }: {
         const st = STATUS[puzzleStatus(p, rule)];
         const title = [
           `#${i + 1}`, st.label,
-          p.bestTimeMs !== null ? `best ${seconds(p.bestTimeMs)}` : "",
+          p.bestTimeMs !== null ? `best ${took(p.bestTimeMs)}` : "",
           missCount(p) > 0 ? `missed ${times(missCount(p))}` : "",
           isLearned(p) ? "learned" : p.dueAt != null ? `review ${new Date(p.dueAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : "",
           p.source === "own-game" ? "from your game" : "",
@@ -158,7 +165,53 @@ function BlockGrid({ set, block, currentIndex, onPick }: {
   );
 }
 
+/** Speed or Calculation, with what waits in each. */
+function PickKind({ store, kind, small, onPick }: { store: WoodpeckerStore; kind: SetKind; small: boolean; onPick: (kind: SetKind) => void }) {
+  return (
+    <div role="group" aria-label="What to train" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem" }}>
+      {(["speed", "calculation"] as const).map((k) => {
+        const set = defaultSet(store, k);
+        const due = dueReviews(store, k).length;
+        const left = set ? practiceLeft(set) : 0;
+        const on = (kind === "calculation") === (k === "calculation");
+        return (
+          <button key={k} aria-pressed={on} disabled={!set} onClick={() => onPick(k)} style={{
+            textAlign: "left", cursor: "pointer", borderRadius: "12px", padding: small ? "0.5rem 0.8rem" : "0.75rem 0.9rem", minWidth: 0,
+            backgroundColor: on ? "#0d2218" : "#13132b", border: `1px solid ${on ? "#4ade80" : "#2e3a5c"}`,
+          }}>
+            <span style={{ display: "block", color: "#e2e8f0", fontWeight: 800, fontSize: small ? "0.92rem" : "1.05rem" }}>{k === "speed" ? "Speed" : "Calculation"}</span>
+            {!small && <span style={{ display: "block", color: "#94a3b8", fontSize: "0.82rem", lineHeight: 1.4 }}>{k === "speed" ? "Fast tactics, under 10s" : "Long lines, no clock"}</span>}
+            <span style={{ display: "block", fontSize: "0.82rem", lineHeight: 1.5, color: "#94a3b8", fontVariantNumeric: "tabular-nums" }}>
+              {due > 0 && <strong style={{ color: "#fbbf24" }}>{due} due</strong>}
+              {due > 0 && left > 0 && " · "}
+              {left > 0 ? `${left} to go` : due > 0 ? "" : "Nothing due"}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function Switch({ on, label, note, onChange }: { on: boolean; label: string; note?: string; onChange: (on: boolean) => void }) {
+  return (
+    <button role="switch" aria-checked={on} onClick={() => onChange(!on)} style={{ display: "inline-flex", alignItems: "center", gap: "0.55rem", background: "none", border: "none", padding: "0.2rem 0", cursor: "pointer", color: "#cbd5e1", fontSize: "0.88rem", textAlign: "left" }}>
+      <span aria-hidden style={{ width: "36px", height: "20px", borderRadius: "10px", backgroundColor: on ? "#4ade80" : "#2e3a5c", position: "relative", transition: "background-color 0.2s", flexShrink: 0 }}>
+        <span style={{ position: "absolute", top: "3px", left: on ? "19px" : "3px", width: "14px", height: "14px", borderRadius: "7px", backgroundColor: "#ffffff", transition: "left 0.2s" }} />
+      </span>
+      <span>{label}{note && <span style={{ color: "#94a3b8" }}> {note}</span>}</span>
+    </button>
+  );
+}
+
 // ── Trainer ─────────────────────────────────────────────────────────────────
+
+/** What was trained last in this tab, so that a reload or a look at another page leads back to it. */
+const KIND_KEY = "ctt_training_kind";
+const lastKind = (): SetKind => { try { return sessionStorage.getItem(KIND_KEY) === "calculation" ? "calculation" : "speed"; } catch { return "speed"; } };
+
+/** "Next" ignores a tap this soon after it came up, or after the last tap: nobody should miss the summary. */
+const TOO_SOON_MS = 700;
 
 type Screen = "loading" | "preparing" | "building" | "start" | "training";
 
@@ -185,7 +238,7 @@ function describe(
       : r.how ? `${r.how === "time" ? "Time's up" : "You looked it up"}, so it counts as missed.` : o.misses > 1 ? `Missed ${times(o.misses)} now.` : "Missed.";
     return { good: false, text: `${what} Try it again ${again}.` };
   }
-  const t = seconds(r.ms);
+  const t = took(r.ms);
   if (o.gotBack) return { good: true, text: `${t}. You got it back, after missing it ${times(o.misses)}.` };
   if (o.inMissed) return { good: false, text: `${t}. Right, but over 10s. Try it again ${again}.` };
   if (o.wasReview && o.status !== "mastered") {
@@ -219,12 +272,19 @@ export default function WoodpeckerTrainer() {
   const [missedResult, setMissedResult] = useState<string | null>(null);
   const [toStudy, setToStudy] = useState<StudyItem[] | null>(null);
   const [dailyGoal, setDailyGoal] = useState(20);
+  const [movePieces, setMovePieces] = useState(false); // the setting for calculation sets
+  const [boardMoves, setBoardMoves] = useState(false); // how the puzzle on the board is solved
+  const [switchWaits, setSwitchWaits] = useState(false); // a change of the setting starts with the next puzzle
+  const [lineStage, setLineStage] = useState<LineStage>("thinking");
+  const [check] = useState(() => new MoveCheck());
 
   const scoredRef = useRef(false); // the first result counts, the rest is practice
   const solvingRef = useRef(false); // the clock is running: nothing may move under the player
   const missedRun = useRef<{ tried: number; back: number } | null>(null); // how a run through "Missed" is going
   const openedByMiss = useRef<number | null>(null); // the block a miss opened: shown once the player moves on
   const advanceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const summaryAt = useRef(0); // when the summary of a line came up, or "Next" was last pressed
+  const cardRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const skipAnalysisRef = useRef<() => void>(() => {});
   const refreshRef = useRef<() => void>(() => {});
@@ -257,7 +317,8 @@ export default function WoodpeckerTrainer() {
       if (cancelled) return;
       setStore(s);
       setDailyGoal(getDailyTargetSettings().dailyGoal);
-      setSelectedId((defaultSet(s, "speed") ?? s.sets[0]).id);
+      setMovePieces(loadPuzzleSettings().movePieces === true);
+      setSelectedId((defaultSet(s, lastKind()) ?? s.sets[0]).id);
       setScreen("start");
     })();
 
@@ -280,6 +341,28 @@ export default function WoodpeckerTrainer() {
   const set = store?.sets.find((s) => s.id === selectedId) ?? null;
   const puzzleSet = store?.sets.find((s) => s.id === current?.setId) ?? null;
   const puzzle: WoodpeckerPuzzle | null = (current && puzzleSet?.puzzles[current.index]) ?? null;
+  // In a calculation set the whole line comes first, unless the player wants the pieces to move or gave the set a time limit.
+  const inHead = puzzleSet?.kind === "calculation" && setRule(puzzleSet) === "anySolve";
+  const asLine = inHead && !boardMoves;
+
+  const kindShown = set?.kind;
+  useEffect(() => {
+    if (!kindShown) return;
+    try { sessionStorage.setItem(KIND_KEY, kindShown === "calculation" ? "calculation" : "speed"); } catch { /* blocked */ }
+  }, [kindShown]);
+
+  // One engine for all lines of a session. It starts while the player is thinking.
+  useEffect(() => {
+    if (!asLine) return;
+    check.warm();
+    return () => check.dispose();
+  }, [asLine, check]);
+  const look = useCallback((fen: string) => check.look(fen), [check]);
+  const onLineStage = useCallback((stage: LineStage) => {
+    if (stage === "summary") summaryAt.current = performance.now();
+    if (stage === "playing" && window.innerWidth < 700) cardRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+    setLineStage(stage);
+  }, []);
 
   // ── Serving puzzles ──
   const show = useCallback((next: NextUp) => {
@@ -297,7 +380,17 @@ export default function WoodpeckerTrainer() {
     setExplaining(false);
     setTried(undefined);
     setShownBlock(null);
+    const pieces = loadPuzzleSettings().movePieces === true;
+    setMovePieces(pieces);
+    setBoardMoves(pieces);
+    setSwitchWaits(false);
+    setLineStage("thinking");
   }, []);
+
+  // On a phone the menu makes room, so that the buttons below the board are on the screen too.
+  useEffect(() => {
+    if (asLine && window.innerWidth < 700) cardRef.current?.scrollIntoView({ block: "start" });
+  }, [asLine, serve]);
 
   /**
    * Always read the saved copy first, so a second tab is never overwritten.
@@ -477,18 +570,19 @@ export default function WoodpeckerTrainer() {
       setSessionSolved((n) => n + 1);
     }
     if (outcome.unlockedBlock && !outcome.setComplete) {
-      if (correct) {
+      if (correct && !asLine) {
         setOpened(outcome.unlockedBlock);
         return; // a new block waits for the player
       }
       openedByMiss.current = outcome.unlockedBlock; // first a look at what went wrong
     }
+    if (asLine) return; // the board plays the line now, and its summary waits for "Next"
     if (!correct) setExplaining(true);
     else {
       if (advanceTimer.current) clearTimeout(advanceTimer.current);
       advanceTimer.current = setTimeout(() => advanceRef.current(), outcome.newlyMastered || outcome.wasReview ? 1100 : 1400);
     }
-  }, [current, puzzle, puzzleSet, startedAt, latest]);
+  }, [current, puzzle, puzzleSet, startedAt, latest, asLine]);
 
   const handleRetry = useCallback(() => {
     if (advanceTimer.current) clearTimeout(advanceTimer.current);
@@ -498,6 +592,17 @@ export default function WoodpeckerTrainer() {
     setStoppedAt(null);
     setMessage(null);
   }, []);
+
+  /** From the summary of a line: now with pieces that move. */
+  const tryOnBoard = useCallback(() => { setBoardMoves(true); handleRetry(); }, [handleRetry]);
+
+  const switchMovePieces = useCallback((on: boolean) => {
+    savePuzzleSettings({ ...loadPuzzleSettings(), movePieces: on });
+    setMovePieces(on);
+    // A line nobody asked for help with changes over at once. Otherwise the next puzzle does.
+    if (asLine && puzzle && lineStage === "thinking" && !loadDraft(puzzle.id, puzzle.fen)?.hint) setBoardMoves(on);
+    else setSwitchWaits(on !== boardMoves);
+  }, [asLine, puzzle, lineStage, boardMoves]);
 
   const study = useCallback(() => {
     // The panel shows the answer, so an open attempt counts as a miss.
@@ -510,7 +615,16 @@ export default function WoodpeckerTrainer() {
 
   const skip = useCallback(() => {
     if (!current || !puzzle) return;
-    if (scoredRef.current) { advance(); return; }
+    if (scoredRef.current) {
+      if (asLine) {
+        const now = performance.now();
+        const early = lineStage !== "summary" || now - summaryAt.current < TOO_SOON_MS;
+        summaryAt.current = now;
+        if (early) return;
+      }
+      advance();
+      return;
+    }
     // A click meant for "Next" that lands just after the board moved on.
     if (Date.now() - startedAt < 500) return;
     const s = latest();
@@ -518,7 +632,7 @@ export default function WoodpeckerTrainer() {
     if (index >= 0) skipPuzzle(s, current.setId, index);
     setStore(s);
     serveNext(s, selectedId);
-  }, [current, puzzle, startedAt, latest, advance, serveNext, selectedId]);
+  }, [current, puzzle, startedAt, latest, advance, serveNext, selectedId, asLine, lineStage]);
 
   // ── Set actions ──
   const startNextSet = useCallback(async (kind: SetKind) => {
@@ -561,7 +675,7 @@ export default function WoodpeckerTrainer() {
     const replaced = await matchLevel(s, set.id);
     setStore({ ...s });
     setBusy(false);
-    if (replaced) setNotice(`Swapped ${plural(replaced, "untried puzzle")}. The rest of this set now climbs to your level.`);
+    if (replaced) setNotice(`Swapped ${plural(replaced, "untried puzzle")}. ${set.kind === "calculation" ? "They start easier now." : "The rest of this set now climbs to your level."}`);
   }, [set, latest]);
 
   const stayBelowLevel = useCallback(() => {
@@ -655,25 +769,36 @@ export default function WoodpeckerTrainer() {
   const untimed = (puzzleSet ? setRule(puzzleSet) : rule) === "anySolve";
   const left = practiceLeft(set);
   const boardSum = puzzleSet && current ? summarize(puzzleSet, blockPuzzles(puzzleSet, blockOf(current.index))) : openSum;
-  // Calculation puzzles are a separate, slower session with its own reviews.
-  const otherKind: SetKind = set.kind === "calculation" ? "speed" : "calculation";
-  const otherSet = defaultSet(store, otherKind);
-  const otherDue = dueReviews(store, otherKind).length;
   const gridBlock = shownBlock ?? (current && current.setId === set.id ? blockOf(current.index) : openBlock);
   const training = screen === "training";
+  const themeSaid = puzzle !== null && drillType(puzzle.theme) !== null; // the summary of a line explains it
+  const said = asLine && lineStage !== "summary" ? null : message; // the board shows the line first
   const hasNewerSet = setsOfKind(store, set.kind).some((s) => s.setNumber > set.setNumber);
 
   // A puzzle on the board always wins, so a finished set can still be practised.
   const milestone = set.completedAt && !upNext && !(training && puzzle) ? "set" : opened !== null ? "block" : null;
   // Not while training: that would change the puzzle on the board.
   const offer = training && !milestone ? null : levelOffer(set);
-  const advice = offer || set.kind === "own" ? null : difficultyAdvice(set);
+  const gentler = (training && !milestone) || movePieces ? null : gentlerOffer(set);
+  const advice = offer || gentler || set.kind === "own" ? null : difficultyAdvice(set);
+
+  // Calculation puzzles are a separate, slower session with its own reviews.
+  const onPuzzle = training && !milestone && puzzle !== null;
+  const pickKind = (
+    <PickKind store={store} kind={set.kind} small={onPuzzle} onPick={(kind) => {
+      const to = defaultSet(store, kind);
+      if (!to || (kind === set.kind && !training)) return;
+      selectSet(to.id);
+      window.scrollTo({ top: 0 });
+    }} />
+  );
 
   return (
     <div style={{ maxWidth: "1100px", margin: "0 auto", display: "flex", flexDirection: "column", gap: "0.9rem" }}>
       <style>{`
         .wp-grid { display: grid; grid-template-columns: repeat(25, 1fr); gap: 4px; }
         @media (max-width: 760px) { .wp-grid { grid-template-columns: repeat(10, 1fr); gap: 5px; } }
+        @media (max-width: 699px) { .wp-said { min-height: 2.8em; } }
       `}</style>
 
       {saveFailed && (
@@ -695,6 +820,9 @@ export default function WoodpeckerTrainer() {
         </div>
       )}
 
+      {/* Below the puzzle while one is on the board: next to "Next" it would be pressed by accident. */}
+      {!onPuzzle && pickKind}
+
       {!training && <MissedResult text={missedResult} />}
 
       {/* ── Before starting: the set may be too easy ── */}
@@ -714,6 +842,23 @@ export default function WoodpeckerTrainer() {
         </div>
       )}
 
+      {/* ── Before starting: a calculation set from when the pieces moved while solving ── */}
+      {gentler && (
+        <div style={{ ...CARD, borderColor: "#fbbf24" }}>
+          <div style={{ color: "#fbbf24", fontWeight: 800, marginBottom: "0.3rem" }}>Start with easier ones?</div>
+          <p style={{ color: "#cbd5e1", margin: "0 0 0.9rem", lineHeight: 1.55 }}>
+            {`Calculation has changed: you now enter the whole line before a piece moves, and that is a lot harder. These puzzles are rated ${set.ratingFloor} to ${set.ratingCeiling}. `}
+            {`The ${plural(gentler.untried, "puzzle")} you haven't tried can go from ${gentler.floor} to ${gentler.ceiling} instead. What you already did stays.`}
+          </p>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
+            <button disabled={busy} style={{ ...PRIMARY, padding: "0.65rem 1.1rem", fontSize: "0.95rem" }} onClick={() => void climbToLevel()}>
+              {busy ? "Swapping…" : "Swap them"}
+            </button>
+            <button disabled={busy} style={QUIET} onClick={stayBelowLevel}>Keep these</button>
+          </div>
+        </div>
+      )}
+
       {/* ── Start of a session ── */}
       {!training && !milestone && (
         <div style={{ ...CARD, padding: "1.4rem 1.3rem" }}>
@@ -726,7 +871,7 @@ export default function WoodpeckerTrainer() {
                 : missedDue > 0 ? `${due - missedDue} you mastered, back to check they stuck, and ${missedDue} from your Missed list.`
                 : "Puzzles you mastered, back to check they stuck."}${left > 0 ? ` Then ${plural(left, "puzzle")} left to master.` : ""}`
               : upNext
-              ? `${plural(left, "puzzle")} left to master. ${rule === "under10s" ? "Solve each one in under 10 seconds." : "Take as long as you need."}`
+              ? `${plural(left, "puzzle")} left to master. ${rule === "under10s" ? "Solve each one in under 10 seconds." : set.kind === "calculation" && !movePieces ? "See the whole line in your head, then check it. Take as long as you need." : "Take as long as you need."}`
               : "Everything here is mastered or waiting for its next review."}
           </p>
           {upNext && (
@@ -772,12 +917,6 @@ export default function WoodpeckerTrainer() {
         </div>
       )}
 
-      {(!training || !puzzle) && otherSet && otherDue > 0 && (
-        <button style={{ ...QUIET, alignSelf: "flex-start", padding: "0.7rem 1.1rem" }} onClick={() => selectSet(otherSet.id)}>
-          {otherKind === "calculation" ? plural(otherDue, "calculation review") : plural(otherDue, "speed review")} due
-        </button>
-      )}
-
       {/* ── Board ── */}
       {training && !milestone && !puzzle && (
         <div style={{ ...CARD, padding: "1.4rem 1.3rem" }}>
@@ -787,31 +926,46 @@ export default function WoodpeckerTrainer() {
       )}
 
       {training && !milestone && puzzle && puzzleSet && current && (
-        <div style={{ ...CARD, padding: "0.8rem 0 1rem" }}>
+        <div ref={cardRef} style={{ ...CARD, padding: "0.8rem 0 1rem" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.6rem", padding: "0 0.9rem 0.6rem" }}>
             <div style={{ minWidth: 0 }}>
               <div style={{ color: isReview ? "#fbbf24" : "#e2e8f0", fontWeight: 800, fontSize: "0.98rem" }}>
                 {isReview ? (onlyMissed ? `Missed · ${missedDue} left` : `Review · ${due} left`) : `Block ${blockOf(current.index) + 1} · #${current.index + 1}`}
               </div>
-              <div aria-live="polite" style={{ fontSize: "0.86rem", fontWeight: message ? 600 : 400, lineHeight: 1.4, color: message ? (message.good ? "#4ade80" : "#fca5a5") : "#94a3b8" }}>
-                {message?.text ?? (isReview
+              <div aria-live="polite" className={asLine ? "wp-said" : undefined} style={{ fontSize: "0.86rem", fontWeight: said ? 600 : 400, lineHeight: 1.4, color: said ? (said.good ? "#4ade80" : "#fca5a5") : "#94a3b8" }}>
+                {said?.text ?? (message ? "Playing it on the board." : isReview
                   ? `Check ${(puzzle.reviewStage ?? 0) + 1} of ${REVIEW_DAYS.length}${missCount(puzzle) > 0 ? ` · missed ${times(missCount(puzzle))} before` : ""}`
                   : waitsFor > 0 ? `Ready ${inDays(waitsFor)}. Trying it now starts the ${MISSED_WAIT_DAYS} days over.`
                   : `${boardSum.mastered} of ${boardSum.total} mastered`)}
               </div>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: "0.7rem", flexShrink: 0 }}>
-              <Stopwatch key={`${serve}_${startedAt}`} startedAt={startedAt} stoppedAt={stoppedAt} untimed={untimed} />
+              {/* No clock next to a line: there is no hurry. */}
+              {!asLine && <Stopwatch key={`${serve}_${startedAt}`} startedAt={startedAt} stoppedAt={stoppedAt} untimed={untimed} />}
               <button
                 onClick={skip}
-                style={stoppedAt !== null ? { ...PRIMARY, padding: "0.55rem 1rem", fontSize: "0.9rem" } : { ...QUIET, padding: "0.55rem 0.9rem" }}
+                style={{
+                  ...(stoppedAt !== null ? { ...PRIMARY, padding: "0.55rem 1rem", fontSize: "0.9rem" } : { ...QUIET, padding: "0.55rem 0.9rem" }),
+                  visibility: asLine && (lineStage === "checking" || lineStage === "playing") ? "hidden" : "visible",
+                }}
               >
                 {stoppedAt !== null ? "Next" : "Skip"}
               </button>
             </div>
           </div>
 
-          {explaining ? (
+          {asLine ? (
+            <LinePractice
+              key={`${current.setId}_${puzzle.id}_${serve}`}
+              puzzle={puzzle}
+              look={look}
+              onResult={handleResult}
+              onStage={onLineStage}
+              onStudy={study}
+              onTry={tryOnBoard}
+              onNext={skip}
+            />
+          ) : explaining ? (
             <Explain fen={puzzle.fen} solution={puzzle.solution} tried={tried} theme={puzzle.theme} onStudy={study} onTry={handleRetry} />
           ) : (
             <TacticBoard
@@ -824,14 +978,21 @@ export default function WoodpeckerTrainer() {
               onCctUnlocked={() => setStartedAt(Date.now())}
               showAnalysis={studying}
               onAnalyzeClick={study}
+              untimed={inHead}
               quiet
             />
           )}
 
+          {inHead && (
+            <div style={{ padding: "0.7rem 0.9rem 0" }}>
+              <Switch on={movePieces} label="Move the pieces as I go" note={switchWaits ? "(from the next puzzle)" : undefined} onChange={switchMovePieces} />
+            </div>
+          )}
+
           {/* Only once the attempt is over: naming the theme or best move is a spoiler. */}
-          {stoppedAt !== null && (
+          {stoppedAt !== null && !(asLine && themeSaid && !puzzle.meta) && (
             <div style={{ padding: "0.8rem 0.9rem 0", color: "#94a3b8", fontSize: "0.88rem", display: "flex", flexWrap: "wrap", gap: "0.3rem 1rem" }}>
-              <span>Theme: <strong style={{ color: "#e2e8f0" }}>{themeLabel(puzzle.theme)}</strong></span>
+              {!(asLine && themeSaid) && <span>Theme: <strong style={{ color: "#e2e8f0" }}>{themeLabel(puzzle.theme)}</strong></span>}
               {puzzle.meta?.youPlayed && <span>In your game you played <strong style={{ color: "#fca5a5" }}>{puzzle.meta.youPlayed}</strong></span>}
               {puzzle.meta?.best && <span>Best was <strong style={{ color: "#4ade80" }}>{puzzle.meta.best}</strong></span>}
               {puzzle.meta?.gameUrl && (
@@ -849,9 +1010,12 @@ export default function WoodpeckerTrainer() {
           orientation={puzzle.fen.includes(" b ") ? "black" : "white"}
           solution={puzzle.solution}
           tried={tried}
+          triedName={asLine ? "Your line" : undefined}
           onClose={closeStudy}
         />
       )}
+
+      {onPuzzle && pickKind}
 
       {/* ── Progress through the set ── */}
       <div style={CARD}>
@@ -903,7 +1067,7 @@ export default function WoodpeckerTrainer() {
             display: "flex", flexWrap: "wrap", alignItems: "center", gap: "0.6rem", color: "#94a3b8", fontSize: "0.86rem",
           }}>
             <span style={{ flex: "1 1 220px", color: advice ? "#fbbf24" : "#94a3b8" }}>
-              {advice === "easier" ? "You're missing more than half on the first try. Easier puzzles would build speed faster."
+              {advice === "easier" ? `You're missing more than half on the first try. Easier puzzles would ${set.kind === "calculation" ? "teach you more" : "build speed faster"}.`
                 : advice === "harder" ? "You're solving nearly all of these on the first try. Time for harder ones?"
                 : "Wrong difficulty? This swaps puzzles you haven't tried yet."}
             </span>
@@ -941,7 +1105,7 @@ export default function WoodpeckerTrainer() {
           })}
         </div>
         <p style={{ color: "#94a3b8", fontSize: "0.85rem", lineHeight: 1.5, margin: "0.8rem 0" }}>
-          Calculation sets are much harder puzzles with no time limit.
+          Calculation sets are harder puzzles with longer lines and no time limit.
         </p>
         <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "center" }}>
           <button style={QUIET} onClick={() => fileRef.current?.click()}>Import puzzles from a file</button>

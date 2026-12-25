@@ -11,6 +11,7 @@ export interface PuzzleSettings {
   candidateMoveGate: boolean;     // require pre-marking 2 candidate squares before moving
   candidateMinRating: number;     // gate only applies to puzzles >= this rating
   showScaffolding: boolean;       // show piece-relationship overlay arrows on the board
+  movePieces?: boolean;           // calculation sets: play move by move instead of entering the whole line first
 }
 
 const SETTINGS_KEY = "ctt_puzzle_settings";
@@ -98,6 +99,7 @@ export default function PuzzleSettingsModal({
     const clampedStandard = Math.max(5, Math.min(timeStandard || 30, 300));
     const clampedCandidateMin = Math.max(0, Math.min(candidateMinRating || 1500, 3000));
     const settings: PuzzleSettings = {
+      ...loadPuzzleSettings(), // what this window doesn't show
       minRating: clampedMin,
       maxRating: clampedMax,
       timeLimit: clampedTime,

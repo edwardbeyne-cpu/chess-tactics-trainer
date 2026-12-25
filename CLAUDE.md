@@ -18,7 +18,7 @@ Next.js 16 (App Router), React 19, TypeScript, chess.js, chessground, Stockfish 
 
 ## Commands
 - `npm run dev`, `npm run build`, `npm run lint`
-- `npm test` — training rules, drills, Defend, My Games, profile, backup, sync, AWS files
+- `npm test` — training rules, calculation lines, drills, Defend, My Games, profile, backup, sync, AWS files
 - `npm run check:site` — every page of the export in real Chrome, under the live security headers
 - `npm run sync:dev` — local sync API (see README.md)
 - `npx tsc --noEmit`
@@ -36,6 +36,7 @@ lib/profile.ts         username, ratings, puzzle level (rapid rating + 100)
 lib/analysis-runner.ts one analysis at a time, progress, other-tab and crash handling
 lib/game-analysis.ts   checks every move of the last 50 games with Stockfish
 lib/woodpecker.ts      sets, blocks, reviews, difficulty: all training rules live here
+lib/line.ts            Calculation: entering a whole line in the head, judging it, the unfinished line (no React; the engine is handed in)
 lib/stockfish-client.ts StockfishClient (batch) and LiveEngine (study panel)
 lib/drills.ts          drill types, recommendation, rounds; lib/drill-log.ts keeps every drill attempt
 lib/defend.ts          Defend: positions, rounds, judging a move, and what the summary says
@@ -52,7 +53,7 @@ server/sync/           the sync API (Lambda and DynamoDB; in memory for local us
 lib/home-address.ts    moves progress from www to the bare domain, once
 infra/aws/             the AWS stack and its runbook; scripts/deploy-aws.sh deploys it
 
-/app/training          WoodpeckerTrainer → TacticBoard, StockfishAnalysis (study panel)
+/app/training          WoodpeckerTrainer → TacticBoard (speed), LinePractice (calculation), StockfishAnalysis (study panel)
 /app/drills            Drills: one tactic at a time, recommended from games and sets
 /app/defend            Defend → DefendPractice: see what the opponent threatens, and don't blunder
 /app/my-games          MyGames → MomentPractice: the player's own mistakes, redone until mastered
@@ -68,8 +69,20 @@ Extra tools (Threat Detection, Custom Puzzles, Tools, Dashboard) are off the men
 - After every miss `Explain` takes the place of the board: what was played, what it cost, how it goes on, what was better. The engine part is worked out live (`lib/why.ts`). Study mode (`StudyMissed`) goes through the Missed list without a clock or a result.
 - `ctt_study` (`lib/study-log.ts`) keeps the last wrong moves and when a drill puzzle was studied. It stays on the device.
 - Opening the study panel before solving counts as a miss: it shows the answer.
-- Set 1 climbs from 250 below the level to 150 above it, in four blocks. Each later set starts 100 to 200 above the last one.
+- Set 1 climbs from 250 below the level to 150 above it, in four blocks. Each later set is built for a level 100 to 200 above the last one.
 - Set 1 is built after the game analysis finishes. Missed chances from later analyses replace untried puzzles in the current set.
+
+## Calculation
+- The player enters the whole line, the opponent's replies too, while the board keeps showing the start (`LinePractice`). Nothing on the screen may tell how long the line is. After "That's my line" the board plays it, and the summary waits for "Next", also after a clean line. No clock.
+- `judgeLine()` stops at the first move that is wrong. An own move has to be the puzzle's, a checkmate, or within 5 points of win chance (`NEARLY`). Going back to a position from before is wrong, although the engine still likes it. A reply has to be the puzzle's or as good a defense: it is a miss when it gives away 8 points and 150 centipawns more, or gets mated sooner (mates up to 3 moves; a block that only delays the mate doesn't count).
+- Away from the puzzle's line the end is a checkmate, as much won as in the puzzle, or as many own moves.
+- Without an engine the puzzle decides about own moves. Another reply can't be judged then: no miss, the puzzle's reply is entered and the player goes on.
+- A line that is right so far is never a miss: "Right so far. It goes on."
+- The unfinished line and a used hint are kept in sessionStorage (`ctt_line_draft`), so a reload neither loses the line nor forgives the hint. `ctt_training_kind` remembers Speed or Calculation for the tab.
+- The wrong line goes into `ctt_study`. With an even number of moves it ends in a reply the player expected: `Explain` can't show that, see `StudyMissed`.
+- "Move the pieces as I go" is `movePieces` in `ctt_puzzle_settings`: the old way, with `TacticBoard`. A set with a time limit always uses it.
+- New sets run from 150 to 450 above the level, the shortest and easiest first. Sets from before (400 to 700) stay as they are; `gentlerOffer()` asks once whether to swap the untried puzzles while 10 or fewer were tried.
+- `tests/fixtures/lines.json` has real puzzles with the engine's answers.
 
 ## Drills
 - Separate from the sets: drill attempts never change a set, a review or the puzzle level. Drills skip puzzles that are in a set, and new sets skip puzzles that were drilled.

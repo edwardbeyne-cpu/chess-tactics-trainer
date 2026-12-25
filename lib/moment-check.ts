@@ -5,7 +5,7 @@
 
 import { overChance } from "@/lib/moment-scan";
 import { after, NEARLY, winChance } from "@/lib/moments";
-import { StockfishClient } from "@/lib/stockfish-client";
+import { StockfishClient, type AnalysisSnapshot } from "@/lib/stockfish-client";
 
 const DEPTH = 18;
 const MOVETIME_MS = 1500;
@@ -49,16 +49,7 @@ export class MoveCheck {
    * engine can't say. Without a known `chance` the best move is searched too.
    */
   async judge(fen: string, move: string, best: string, chance: number | null, slack = NEARLY): Promise<boolean | null> {
-    this.warm();
-    if (!this.ready) {
-      if (this.waited) return null;
-      try {
-        await within(GIVE_UP_MS, this.starting!);
-      } catch {
-        this.waited = true; // it may still get there for a later move
-        return null;
-      }
-    }
+    if (!(await this.started())) return null;
     try {
       const own = await this.chanceAfter(fen, move);
       if (own >= (chance ?? 100) - slack) return true;
@@ -66,6 +57,31 @@ export class MoveCheck {
     } catch {
       this.dispose(); // it hangs: the next move gets a new one
       return null;
+    }
+  }
+
+  /** The best line in a position, from the side to move. Null when the engine can't say. */
+  async look(fen: string): Promise<AnalysisSnapshot | null> {
+    if (!(await this.started())) return null;
+    try {
+      return await this.search(fen);
+    } catch {
+      this.dispose();
+      return null;
+    }
+  }
+
+  /** Whether the engine runs. Waits for it, but only once. */
+  private async started(): Promise<boolean> {
+    this.warm();
+    if (this.ready) return true;
+    if (this.waited) return false;
+    try {
+      await within(GIVE_UP_MS, this.starting!);
+      return true;
+    } catch {
+      this.waited = true; // it may still get there for a later move
+      return false;
     }
   }
 
@@ -79,11 +95,14 @@ export class MoveCheck {
   /** The mover's win chance once the move is played. */
   private async chanceAfter(fen: string, move: string): Promise<number> {
     const next = after(fen, move);
-    if (!next || !this.client) throw new Error("Nothing to judge.");
-    const over = overChance(next);
-    if (over !== null) return 100 - over;
-    const line = (await within(GIVE_UP_MS, this.client.analyzeFen(next, DEPTH, MOVETIME_MS, 1))).get(1);
+    if (!next) throw new Error("Nothing to judge.");
+    return 100 - (overChance(next) ?? winChance(await this.search(next)));
+  }
+
+  private async search(fen: string): Promise<AnalysisSnapshot> {
+    if (!this.client) throw new Error("The chess engine is not running.");
+    const line = (await within(GIVE_UP_MS, this.client.analyzeFen(fen, DEPTH, MOVETIME_MS, 1))).get(1);
     if (!line) throw new Error("The chess engine gave no answer.");
-    return 100 - winChance(line);
+    return line;
   }
 }

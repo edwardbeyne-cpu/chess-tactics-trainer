@@ -111,7 +111,7 @@ const LABEL: React.CSSProperties = {
   textTransform: "uppercase", marginBottom: "0.2rem",
 };
 
-export default function StockfishAnalysis({ fen, orientation, onClose, solution, tried, answered }: {
+export default function StockfishAnalysis({ fen, orientation, onClose, solution, tried, triedName = "What you played", answered }: {
   fen: string;
   orientation: "white" | "black";
   onClose: () => void;
@@ -119,6 +119,7 @@ export default function StockfishAnalysis({ fen, orientation, onClose, solution,
   solution?: string[];
   /** What the player did, UCI, ending in the wrong move. */
   tried?: string[];
+  triedName?: string;
   /** The best play after `tried`, if it is known. The engine's moves, not the game's. */
   answered?: string[];
 }) {
@@ -282,7 +283,7 @@ export default function StockfishAnalysis({ fen, orientation, onClose, solution,
 
             {attempt.length > 0 && (
               <div style={{ backgroundColor: "#1f1013", border: "1px solid #5c2e3a", borderRadius: "10px", padding: "0.7rem 0.9rem" }}>
-                <div style={LABEL}>What you played</div>
+                <div style={LABEL}>{triedName}</div>
                 <MoveRow startFen={fen} steps={attempt} active={Math.min(following(punished), attempt.length)} accent="#fca5a5" onPick={(n) => show(punished, n)} />
                 {punished.length > attempt.length ? (
                   <>

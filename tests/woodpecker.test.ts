@@ -542,6 +542,70 @@ describe("the player's level", () => {
   });
 });
 
+describe("calculation sets", () => {
+  const calcOf = (store: wp.WoodpeckerStore) => store.sets.find((s) => s.kind === "calculation")!;
+  /** As they were built when the pieces still moved while solving: 400 to 700 above the level. */
+  async function oldSet(tried = 0) {
+    const { store } = await newSet(); // level 1700
+    const calc = calcOf(store);
+    await wp.shiftDifficulty(store, calc.id, 250);
+    const old = store.sets.find((s) => s.id === calc.id)!;
+    delete old.tunedAt;
+    delete old.layoutAt;
+    wp.saveStore(store);
+    for (let index = 0; index < tried; index++) wp.recordAttempt(store, { setId: calc.id, index, correct: index % 2 === 0, usedHint: false, isRetry: false, solveTimeMs: 90_000 });
+    return store;
+  }
+
+  it("run from 150 to 450 above the level, with long lines, and start with the easiest", async () => {
+    const { store } = await newSet();
+    const calc = calcOf(store);
+    expect(calc).toMatchObject({ targetRating: 1700, ratingFloor: 1850, ratingCeiling: 2150, masteryRule: "anySolve" });
+    expect(calc.puzzles).toHaveLength(50);
+    expect(calc.puzzles.every((p) => p.rating >= 1850 && p.rating <= 2150 && p.solution.length >= 5)).toBe(true);
+    const effort = calc.puzzles.map((p) => p.rating + 60 * p.solution.length);
+    expect(effort).toEqual([...effort].sort((a, b) => a - b));
+    expect(calc.puzzles[0].solution).toHaveLength(5);
+  });
+
+  it("built much harder before can be swapped for easier ones, and what was tried stays", async () => {
+    const store = await oldSet(4);
+    const before = calcOf(store);
+    expect(before).toMatchObject({ ratingFloor: 2100, ratingCeiling: 2400 });
+    expect(wp.gentlerOffer(before)).toEqual({ level: 1700, floor: 1850, ceiling: 2150, untried: 46 });
+    expect(wp.levelOffer(before), "that one is about sets that are too easy").toBeNull();
+    const done = structuredClone(before.puzzles.slice(0, 4));
+    expect(await wp.matchLevel(store, before.id)).toBe(46);
+    const after = calcOf(wp.loadStore());
+    expect(after.puzzles.slice(0, 4)).toEqual(done);
+    expect(after.puzzles.slice(4).every((p) => p.rating >= 1850 && p.rating <= 2150)).toBe(true);
+    expect(after).toMatchObject({ targetRating: 1700, ratingFloor: 1850, ratingCeiling: 2150 });
+    expect(wp.gentlerOffer(after), "asked once").toBeNull();
+    expect(await wp.matchLevel(store, after.id)).toBe(0);
+  });
+
+  it("stay as they are when the player says no", async () => {
+    const store = await oldSet();
+    const before = structuredClone(calcOf(store).puzzles);
+    wp.keepDifficulty(store, calcOf(store).id);
+    expect(wp.gentlerOffer(calcOf(wp.loadStore()))).toBeNull();
+    expect(calcOf(wp.loadStore()).puzzles).toEqual(before);
+  });
+
+  it("are left alone when a good part is done, or when they are close to the level", async () => {
+    expect(wp.gentlerOffer(calcOf(await oldSet(10)))).not.toBeNull();
+    storage.removeItem("ctt_woodpecker");
+    expect(wp.gentlerOffer(calcOf(await oldSet(11)))).toBeNull();
+    storage.removeItem("ctt_woodpecker");
+    const { store, set } = await newSet();
+    expect([wp.gentlerOffer(calcOf(store)), wp.gentlerOffer(set)]).toEqual([null, null]);
+    storage.removeItem("ctt_woodpecker");
+    const grown = await oldSet();
+    storage.setItem("ctt_tactics_rating", JSON.stringify({ tacticsRating: 1850, tacticsRatingHistory: [], totalPuzzlesRated: 90 }));
+    expect(wp.gentlerOffer(calcOf(grown)), "the player got better in the meantime").toBeNull();
+  });
+});
+
 describe("difficulty limits", () => {
   it("never move a set the opposite way", async () => {
     const { store } = await newSet();

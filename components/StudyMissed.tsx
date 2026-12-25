@@ -34,7 +34,7 @@ const BACK: React.CSSProperties = { ...BUTTON, backgroundColor: "transparent", c
 /** A puzzle counts as studied, and "Next" works, once it has been on screen this long. */
 const SETTLE_MS = 500;
 
-/** The wrong move the way players write it, like "23. Qxd5". */
+/** The wrong move the way players write it, like "23. Qxd5". It can also be a reply that the player expected in a whole line. */
 function wrongMove(fen: string, tried: string[] | undefined): string | null {
   if (!tried?.length) return null;
   try {
@@ -96,6 +96,9 @@ function Item({ item, place, last, settled, onBack, onNext }: {
   const [studying, setStudying] = useState(false);
   const [tried, setTried] = useState(item.tried);
   const before = wrongMove(item.fen, item.tried);
+  const reply = item.tried !== undefined && item.tried.length % 2 === 0;
+  // The summary compares one wrong move of the player with the puzzle's line.
+  const comparable = tried && tried.length % 2 === 1 && tried.slice(0, -1).every((m, i) => m === item.solution[i]) ? tried : undefined;
   const close = useCallback(() => setStudying(false), []);
   return (
     <>
@@ -104,7 +107,7 @@ function Item({ item, place, last, settled, onBack, onNext }: {
           <div style={{ minWidth: 0, flex: "1 1 200px" }}>
             <div style={{ color: "#93c5fd", fontWeight: 800, fontSize: "0.98rem" }}>Study · {place}</div>
             <div aria-live="polite" style={{ fontSize: "0.86rem", fontWeight: message ? 600 : 400, lineHeight: 1.4, color: message ? (message.good ? "#4ade80" : "#fca5a5") : "#94a3b8" }}>
-              {message?.text ?? `${item.label}, missed ${times(item.misses)}.${before ? ` You played ${before}.` : ""}`}
+              {message?.text ?? `${item.label}, missed ${times(item.misses)}.${before ? ` You ${reply ? `expected ${before}, and there was a better defense` : `played ${before}`}.` : ""}`}
             </div>
           </div>
           <div style={{ display: "flex", gap: "0.5rem", flexShrink: 0 }}>
@@ -115,14 +118,14 @@ function Item({ item, place, last, settled, onBack, onNext }: {
           </div>
         </div>
         {explaining ? (
-          <Explain fen={item.fen} solution={item.solution} tried={tried} theme={item.theme} onStudy={() => setStudying(true)} onTry={() => { setExplaining(false); setMessage(null); }} />
+          <Explain fen={item.fen} solution={item.solution} tried={comparable} theme={item.theme} onStudy={() => setStudying(true)} onTry={() => { setExplaining(false); setMessage(null); }} />
         ) : (
           <TacticBoard
             puzzleData={{ fen: item.fen, solution: item.solution, rating: item.rating, theme: item.theme }}
             prompt={`${item.fen.includes(" b ") ? "Black" : "White"} to move. Take your time.`}
             onResult={(correct, opts) => {
               if (opts?.played) setTried(opts.played);
-              setMessage(correct ? { good: true, text: tried ? "That's it. Here is why it works, and why the other move didn't." : "That's it. Here is why it works." }
+              setMessage(correct ? { good: true, text: comparable ? "That's it. Here is why it works, and why the other move didn't." : "That's it. Here is why it works." }
                 : opts?.usedHint ? { good: true, text: "That's the move, with a hint." } : { good: false, text: "Not that one. Here is why." });
               setExplaining(true);
             }}
