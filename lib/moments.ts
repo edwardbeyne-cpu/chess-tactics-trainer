@@ -137,16 +137,24 @@ function play(c: Chess, uci: string): Move | null {
   }
 }
 
-/** What the side to move nets by taking on `square`, with both sides taking back only while it pays. */
-function takes(c: Chess, square: string): number {
+/** The capture on `square` that risks the least. */
+function cheapest(c: Chess, square: string): Move | null {
   const captures = c.moves({ verbose: true }).filter((m) => m.to === square && m.captured);
-  if (captures.length === 0) return 0;
-  const m = captures.reduce((a, b) => (WORTH[b.piece] < WORTH[a.piece] ? b : a));
+  return captures.length === 0 ? null : captures.reduce((a, b) => (WORTH[b.piece] < WORTH[a.piece] ? b : a));
+}
+
+/** What the side to move nets by taking on `square`, with both sides taking back only while it pays. */
+export function takes(c: Chess, square: string): number {
+  const m = cheapest(c, square);
+  if (!m) return 0;
   c.move(m);
   const net = WORTH[m.captured!] - takes(c, square);
   c.undo();
   return Math.max(0, net);
 }
+
+/** The capture on `square` that the side to move would play, or null when taking there doesn't pay. */
+export const takeBack = (c: Chess, square: string): Move | null => (takes(c, square) > 0 ? cheapest(c, square) : null);
 
 interface Followed {
   moves: Move[];

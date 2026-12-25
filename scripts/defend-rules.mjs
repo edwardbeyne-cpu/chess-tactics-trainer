@@ -68,7 +68,7 @@ export function wins(fen, pv, enough = 2) {
   for (const uci of pv) {
     const m = play(c, uci);
     if (!m) break;
-    const net = m.captured ? takes(c, m.to) : 0;
+    const net = m.captured || m.promotion ? takes(c, m.to) : 0; // a new queen can be taken too
     gains.push(material(c, us) - start + (c.turn() === us ? net : -net));
   }
   let at = gains.length;
@@ -84,6 +84,7 @@ export function grabs(fen, uci) {
 }
 
 export const legalMoves = (fen) => new Chess(fen).moves().length;
+const menOn = (fen) => fen.split(" ")[0].match(/[a-z]/gi).length;
 /** Promoting to a rook instead of a queen is not another idea. */
 const squares = (uci) => uci.slice(0, 4);
 const mates = (line) => line.mate !== null && line.mate > 0;
@@ -112,6 +113,11 @@ export const RULES = {
   holdShare: 0.25,
   /** With fewer moves than this there is not much to choose. */
   fewest: 8,
+  /**
+   * With this few pieces on the board and only one move that holds, the rating is wrong. It says how hard it was to
+   * punish the mistake one move later, which is easy there. Finding the only defense is not.
+   */
+  fewMen: 7,
   gap: 16,
   step: 10,
   /** The right move wins no more material than this, or it would be a position to win. */
@@ -130,7 +136,7 @@ export const RULES = {
 
 /** Loose enough for the quick search, which sees less. */
 export const LOOSE = {
-  ...RULES, chance: [25, 84], threatCosts: 16, otherThreat: 1, pays: 7, hold: 9, holdMax: 5, holdShare: 0.34, gap: 13, step: 5, gain: 1,
+  ...RULES, fewMen: 0, chance: [25, 84], threatCosts: 16, otherThreat: 1, pays: 7, hold: 9, holdMax: 5, holdShare: 0.34, gap: 13, step: 5, gain: 1,
   quietPass: 11, quietChance: [25, 94], quietHold: 10, quietFine: 5, mistake: 15,
 };
 
@@ -151,6 +157,7 @@ export function threatProblem({ fen, here, pass, mistake }, r = RULES) {
   if (here[good.length] && chanceOf(here[good.length]) > Math.min(best - r.gap, chanceOf(good.at(-1)) - r.step)) return "a slope";
   const legal = legalMoves(fen);
   if (legal < r.fewest) return "hardly a choice";
+  if (good.length === 1 && menOn(fen) <= r.fewMen) return "harder than its rating";
   if (good.length > r.holdShare * legal || (good.length === here.length && legal > here.length)) return "many moves hold";
   const won = wins(passed(fen), pass[0].pv);
   if (mates(pass[0]) ? pass[0].mate > r.mateIn : won.gain < 2 || won.at > r.pays) return "nothing to see";
@@ -197,8 +204,72 @@ export function payoff(fen, line) {
   const moves = line.pv.map((uci) => play(c, uci)).filter(Boolean);
   let end = Math.min(wins(fen, line.pv).at, moves.length);
   if (end % 2 === 0 && end < moves.length) end++; // the opponent has the last word
-  while (moves[end - 1].captured && moves[end]?.captured && moves[end].to === moves[end - 1].to) end++;
-  return line.pv.slice(0, end);
+  return line.pv.slice(0, settled(moves, end));
+}
+
+/** Where a line of `end` moves really ends, when a trade is still going on there. */
+function settled(moves, end) {
+  while ((moves[end - 1].captured || moves[end - 1].promotion) && moves[end]?.captured && moves[end].to === moves[end - 1].to) end++;
+  return end;
+}
+
+/**
+ * The engine sometimes makes a rook where a queen is just as good, or a knight that is taken at once. Nobody plays that,
+ * and the board always makes a queen. A queen does all that a rook or bishop does, so only a stalemate speaks against it.
+ */
+export function withQueens(fen, line) {
+  const c = new Chess(fen);
+  const out = [];
+  for (const [i, uci] of line.entries()) {
+    const any = /[rb]$/.test(uci.slice(4)) || (uci[4] === "n" && line[i + 1]?.slice(2, 4) === uci.slice(2, 4));
+    const queen = any ? `${uci.slice(0, 4)}q` : uci;
+    const best = new Chess(c.fen());
+    play(best, queen);
+    const move = best.isStalemate() ? uci : queen;
+    if (!play(c, move)) return line; // the rest was about the other piece
+    out.push(move);
+  }
+  return out;
+}
+
+/**
+ * What happens when the opponent goes on with the threat although `move` was played: the threat again, as far as that
+ * is still the same move, against the best answers. `best` asks the engine for the best line. Empty when the threat is
+ * gone, or when the board doesn't show in time that it wins nothing.
+ */
+export async function refuted(fen, move, threat, best) {
+  const planned = new Chess(passed(fen));
+  const c = new Chess(after(fen, move));
+  const start = c.fen();
+  let line = [];
+  let rest = [];
+  for (let i = 0; i < threat.length; i += 2) {
+    const was = play(planned, threat[i]);
+    const now = play(c, threat[i]);
+    if (!now) break;
+    if (now.captured !== was.captured || now.piece !== was.piece || c.isGameOver()) { c.undo(); break; }
+    const [answer, ...more] = (await best(c.fen())).pv;
+    play(c, answer);
+    line = [...line, threat[i], answer];
+    rest = more;
+    if (answer !== threat[i + 1] || !play(planned, answer)) break;
+  }
+  if (line.length === 0) return [];
+  const all = [...line, ...rest];
+  const d = new Chess(start);
+  const them = d.turn();
+  const had = material(d, them);
+  const moves = [];
+  const gains = []; // what the opponent has won after each move, as a player counts it on the board
+  for (const uci of all) {
+    moves.push(play(d, uci));
+    gains.push(material(d, them) - had);
+  }
+  for (let end = settled(moves, line.length); end <= Math.min(all.length, line.length + 4); end = settled(moves, end + 1)) {
+    if (gains[end - 1] < 2 && wins(start, all.slice(0, end)).gain < 2) return all.slice(0, end);
+    if (end === all.length) break;
+  }
+  return [];
 }
 
 /** Lichess tags that name one clear idea, the most telling first. The others say little about a single move. */
@@ -208,6 +279,13 @@ const TELLING = [
   "mateIn1", "mateIn2", "mateIn3", "sacrifice", "exposedKing", "kingsideAttack", "queensideAttack", "quietMove", "zugzwang", "defensiveMove",
 ];
 export const tellingTag = (tags) => TELLING.find((t) => tags.includes(t)) ?? "";
+
+/** The same for a puzzle that starts with `uci`. "Quiet move" can belong to a later move, and then it explains nothing here. */
+export function winTag(tags, fen, uci) {
+  const c = new Chess(fen);
+  const loud = play(c, uci)?.captured || c.inCheck();
+  return tellingTag(loud ? tags.filter((t) => t !== "quietMove") : tags);
+}
 
 const DRILL_OF = {
   "Fork": "fork", "Pin": "pin", "Skewer": "skewer", "Discovered Attacks": "discoveredAttack", "Discovered Checks": "discoveredCheck",

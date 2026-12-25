@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { installBrowser } from "./browser-stub";
 import {
-  byKind, DEFEND_ROUND, EXERCISES, headline, HOLDS, isPlayable, isRight, meaning, moveQuestion, newDefendRound, nextPosition, passTurn, prize, readRows, realGame, rightMove, startRating,
+  ahead, byKind, DEFEND_ROUND, EXERCISES, failure, headline, HOLDS, isPlayable, isRight, meaning, moveQuestion, newDefendRound, nextPosition, passTurn, pawnRuns, prize, readRows, realGame, rightMove, startRating,
   threatName, threatQuestion, toPool, wrongKind, wrongMove, type DefendRound, type Kind, type Pool, type Position, type Rows,
 } from "@/lib/defend";
 import { loadDrills, recordDrill } from "@/lib/drill-log";
@@ -9,6 +9,7 @@ import { afterResult, afterSkip, DRILL_TYPES, drillStats, findings, readyMissed,
 import { MoveCheck } from "@/lib/moment-check";
 import { StockfishClient, type AnalysisSnapshot } from "@/lib/stockfish-client";
 import { validEntries } from "@/lib/sync/schema";
+import { whyWrong } from "@/lib/why";
 import { loadStore } from "@/lib/woodpecker";
 
 const [STOP, MIX] = EXERCISES;
@@ -16,11 +17,15 @@ const LEVEL = 1357;
 const NONE = new Set<string>();
 
 // Real rows. Mate threatened on g2 and h1, a rook that falls to a pawn, a quiet position and a mate in two.
-const THREAT: Rows["threat"] = ["3zBhe", "1r5r/1p1N1ppk/4p2p/3p4/1Q1Pn3/P1P1Bq2/1P3P2/R3RK2 w - - 2 28", 1501, "backRankMate", "e4g3 f1g1 f3h1", "f1g1", "f3g4 g1f1 g4f3", 50, 0, "d7e5", "e4g3 f1g1 f3h1"];
-const PAWN: Rows["threat"] = ["1nPCh", "8/3k4/3p3P/8/p5K1/1pb5/P3R3/8 w - - 0 45", 1421, "", "b3b2 e2b2 c3b2 g4f3 b2h8 f3e3 d6d5", "e2f2 e2g2 e2h2 a2b3", "b3b2 f2f1 d7c6 g4f3 c6c5 f3e3", 50, 11, "h6h7", "b3b2 e2b2 c3b2"];
+const THREAT: Rows["threat"] = ["3zBhe", "1r5r/1p1N1ppk/4p2p/3p4/1Q1Pn3/P1P1Bq2/1P3P2/R3RK2 w - - 2 28", 1501, "backRankMate", "e4g3 f1g1 f3h1", "f1g1", "f3g4 g1f1 g4f3", 50, 0, "d7e5", "e4g3 f1g1 f3h1", ""];
+const PAWN: Rows["threat"] = ["1nPCh", "8/3k4/3p3P/8/p5K1/1pb5/P3R3/8 w - - 0 45", 1421, "", "b3b2 e2b2 c3b2 g4f3 b2h8 f3e3 d6d5", "e2f2 e2g2 e2h2 a2b3", "b3b2 f2f1 d7c6 g4f3 c6c5 f3e3", 50, 11, "h6h7", "b3b2 e2b2 c3b2", ""];
+// The queen on e6 is attacked. Moving it to e7 saves it and loses to something else.
+const QUEEN: Rows["threat"] = ["04Inc", "rn5r/pp3ppk/3Rqn1p/8/1P3Q2/4B3/P4PPP/2R3K1 b - - 3 23", 1395, "", "d6e6", "f6d5", "f4g3 e6e4 b4b5 d5e3 f2e3", 76, 11, "e6e7", "f4f5 g7g6 f5f6 e7f6 d6f6", ""];
+// The bishop lets the rook on b8 guard g8.
+const GUARD: Rows["threat"] = ["HI3EE", "1rb2r1k/1pp4P/p2p4/5pN1/2P5/6R1/PP3P2/2K4R b - - 1 26", 785, "mateIn2", "g5f7 f8f7 g3g8", "c8d7", "g3e3 d7e8 e3e7 f5f4 h1h4", 34, 0, "f5f4", "g5f7 f8f7 g3g8", "g5f7 f8f7 g3g8 b8g8"];
 const QUIET: Rows["quiet"] = ["1Soe0", "3rr1k1/pb3ppp/1pq2n2/8/8/2P1NP2/PPB1Q1PP/R3R1K1 w - - 1 20", 1636, "a1d1 d8d1 e2d1 c6c5 d1d4 c5d4 c3d4", 62, "e2c4", "e8e3 c4c6 e3e1 a1e1 b7c6"];
 const WIN: Rows["win"] = ["Uk5Kc", "2kr3r/p1pb3p/3b1p2/4p1N1/pq6/1P1P1Q1P/2P2PB1/1K1R3R w - - 2 21", 1371, "clearance", "f3a8 b4b8 g2b7"];
-const [threat, pawn] = readRows("threat", [THREAT, PAWN]);
+const [threat, pawn, queen, guard] = readRows("threat", [THREAT, PAWN, QUEEN, GUARD]);
 const [quiet] = readRows("quiet", [QUIET]);
 const [win] = readRows("win", [WIN]);
 
@@ -60,6 +65,7 @@ describe("the positions", () => {
   it("read the same way whatever file they come from", () => {
     expect(threat).toMatchObject({ kind: "threat", threat: ["e4g3", "f1g1", "f3h1"], good: ["f1g1"], best: ["f1g1", "f3g4", "g1f1", "g4f3"], chance: 50, passed: 0, mistake: "d7e5" });
     expect(quiet).toMatchObject({ kind: "quiet", good: ["a1d1"], threat: [], chance: 62, tag: "" });
+    expect([threat.tried, guard.tried, quiet.tried, win.tried]).toEqual([[], ["g5f7", "f8f7", "g3g8", "b8g8"], [], []]);
     expect(win).toMatchObject({ kind: "win", good: ["f3a8"], best: ["f3a8", "b4b8", "g2b7"], mistake: null, chance: null });
     expect([threat, pawn, quiet, win].every(isPlayable)).toBe(true);
   });
@@ -114,6 +120,21 @@ describe("a round", () => {
     expect(orders.size).toBeGreaterThan(9);
     expect(total.win).toBeGreaterThan(24);
     expect(total.quiet).toBeGreaterThan(24);
+  });
+
+  it("of What's going on here? prefers threats with level material, and Stop the threat takes them as they come", () => {
+    const START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+    expect([START, threat.fen, pawn.fen, queen.fen, passTurn(queen.fen)].map(ahead)).toEqual([0, 2, 1, 3, -3]);
+    const level = many({ threat: 300, quiet: 150, win: 150 });
+    const mixed: Pool = new Map([...level].map(([id, p], i) => [id, p.kind === "threat" ? { ...p, fen: i % 2 ? START : queen.fen, good: [], threat: [] } : p]));
+    const share = (exercise: typeof STOP, pool: Pool) => {
+      let n = 0, even = 0;
+      for (let i = 0; i < 8; i++) for (const p of play(exercise, pool, () => true).served) if (p.kind === "threat") { n++; even += ahead(p.fen) === 0 ? 1 : 0; }
+      return even / n;
+    };
+    expect(share(MIX, mixed)).toBeGreaterThan(0.8);
+    installBrowser();
+    expect(share(STOP, new Map([...mixed].filter(([, p]) => p.kind === "threat")))).toBeLessThan(0.7);
   });
 
   it("starts with up to three missed ones that waited three days, and keeps the mix", () => {
@@ -236,9 +257,29 @@ describe("the words", () => {
     expect(prize("4k3/8/8/3r4/8/2N5/8/4K3 w - - 0 1", ["c3d5"])).toBe("a rook");
     expect(prize("4k3/8/4p3/3r4/8/2N5/8/4K3 w - - 0 1", ["c3d5"])).toBe("a rook for a knight"); // it is taken back
     expect(prize("4k3/8/4p3/3n4/8/2N5/8/4K3 w - - 0 1", ["c3d5"])).toBeNull(); // an even trade
+    // Taking back would cost more than it wins: the rook on a1 stands behind.
+    expect(prize("1q3rk1/r2p1p1p/Rp2p1p1/2p5/1bP1BP2/1Q1P2P1/5P1P/R5K1 w - - 6 23", ["a6a7"])).toBe("a rook");
+    expect(prize("5rk1/8/8/8/8/2q5/5PPP/2R2RK1 w - - 0 1", ["c1c3"])).toBe("a queen");
     expect(prize("8/P7/8/8/8/8/8/K1k5 w - - 0 1", ["a7a8q"])).toBe("a new queen");
+    expect(prize("8/P7/8/8/8/8/8/K1k5 w - - 0 1", ["a7a8r"])).toBe("a new rook");
     expect(prize("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1", ["d1d8"])).toBe("checkmate");
     expect(prize("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1", ["d1d2"])).toBeNull();
+  });
+
+  it("look at the end of a line in which a pawn becomes a queen", () => {
+    expect(prize("5rk1/5ppp/8/8/8/8/3p1PPP/6K1 b - - 0 1", ["d2d1q"])).toBe("checkmate");
+    expect(prize("5rk1/5ppp/8/8/8/8/3p1PPP/4R1K1 b - - 0 1", ["d2e1q"])).toBe("checkmate");
+    // The new queen is taken at once: what is left is the rook it took.
+    expect(prize("6k1/5ppp/8/8/8/5N2/3p1PPP/4R1K1 b - - 0 1", ["d2e1q", "f3e1"])).toBe("a rook for a pawn");
+    expect(prize("6k1/5ppp/8/8/8/5N2/3p1PPP/4R1K1 b - - 0 1", ["d2e1q"])).toBe("a rook for a pawn");
+  });
+
+  it("say when a pawn can't be stopped, and only then", () => {
+    const runs = readRows("win", [["sPBTF", "8/8/8/7P/4k1p1/5bK1/8/6B1 w - - 1 102", 709, "", "h5h6 e4d5 h6h7"]])[0];
+    expect(meaning(runs)).toBe("The pawn can't be stopped.");
+    expect(pawnRuns("8/8/8/8/6P1/8/k7/6K1 w - - 0 1", ["g4g5"])).toBe(false); // too far away to say
+    expect(pawnRuns("6k1/8/6P1/8/8/8/8/6K1 w - - 0 1", ["g1g2"])).toBe(false); // the king stands in front
+    expect(pawnRuns("r7/8/6P1/8/8/8/k7/6K1 w - - 0 1", ["g6g7"])).toBe(false); // the rook gets there
   });
 
   it("tell what the real game's mistake was", () => {
@@ -247,14 +288,50 @@ describe("the words", () => {
     expect(realGame(win)).toBeNull();
   });
 
+  it("don't say that a move leaves the threat when it loses to something else", () => {
+    // The queen has moved away, and White has another move.
+    expect(wrongMove(queen, "e6e7", true)).toBe("You saw the threat, and Qe7 stops it, but it allows 24. Qf5+.");
+    expect(wrongMove(queen, "e6e7", false)).toBe("Qe7 stops the threat, but it allows 24. Qf5+.");
+    // The game's own mistake left the mate on the board.
+    expect(wrongMove(threat, "d7e5", true)).toBe("You saw the threat, but Ne5 doesn't stop it.");
+    // Nothing is claimed about other moves before the engine has looked.
+    expect(wrongMove(pawn, "e2e1", true)).toBe("You saw the threat, but Re1 doesn't hold.");
+    expect(wrongMove(pawn, "e2e1", false, failure(pawn, "e2e1", { reply: ["b3b2"] }))).toBe("Re1 doesn't stop it.");
+    // The threat can still be played: whether it works decides. 50% was possible.
+    expect(wrongMove(pawn, "e2e1", false, failure(pawn, "e2e1", { reply: ["c3e1"], ifThreat: 45 }))).toBe("Re1 stops the threat, but it allows 45...Bxe1.");
+    expect(wrongMove(pawn, "e2e1", false, failure(pawn, "e2e1", { reply: ["c3e1"], ifThreat: 20 }))).toBe("Re1 doesn't hold after 45...Bxe1.");
+    // The same rook takes the queen on another square. That is no other idea.
+    expect(wrongMove(queen, "e6d7", true, failure(queen, "e6d7", { reply: ["d6d7"] }))).toBe("You saw the threat, but Qd7 doesn't hold after 24. Rxd7.");
+    // A check only puts it off.
+    expect(failure(queen, "e6e3", { reply: ["f2e3"] })).toEqual({ reply: "f2e3", stopped: true });
+    expect(failure(queen, "e6e3", false)).toEqual({ reply: null, stopped: true });
+    expect(wrongMove(queen, "e6e3", true, failure(queen, "e6e3", false))).toBe("You saw the threat, but Qxe3 doesn't hold.");
+  });
+
+  it("ask the engine about the threat only when something else is played", async () => {
+    const line = (score: number, pv: string[]) => new Map<number, AnalysisSnapshot>([[1, { depth: 18, multipv: 1, score, mate: null, pv }]]);
+    const search = vi.fn(async (fen: string) => (fen.includes(" b ") ? line(400, ["c3e1"]) : line(0, ["e1b1"])));
+    expect(await whyWrong(search, pawn.fen, "e2e1", 50, "b3b2")).toMatchObject({ before: 50, after: 19, reply: ["c3e1"], ifThreat: 50 });
+    expect(search).toHaveBeenCalledTimes(2);
+    const same = vi.fn(async () => line(400, ["b3b2"]));
+    expect(await whyWrong(same, pawn.fen, "e2e1", 50, "b3b2")).not.toHaveProperty("ifThreat");
+    expect(same).toHaveBeenCalledTimes(1);
+    // The rest is still told when the second search fails.
+    const stuck = vi.fn(async (fen: string) => { if (fen.includes(" w ")) throw new Error("hangs"); return line(400, ["c3e1"]); });
+    expect(await whyWrong(stuck, pawn.fen, "e2e1", 50, "b3b2")).toMatchObject({ after: 19, reply: ["c3e1"] });
+  });
+
   it("give credit for what was seen", () => {
-    expect(wrongMove(pawn, "e2e1", true)).toBe("You saw the threat, but Re1 doesn't stop it.");
-    expect(wrongMove(pawn, "e2e1", false)).toBe("Re1 doesn't stop it.");
+    const stays = { reply: "b3b2", stopped: false };
+    expect(wrongMove(pawn, "e2e1", true, stays)).toBe("You saw the threat, but Re1 doesn't stop it.");
+    expect(wrongMove(pawn, "e2e1", false, stays)).toBe("Re1 doesn't stop it.");
     expect(wrongMove(quiet, "e2c4", true)).toBe("You saw that nothing was going on, but Qc4 gives something away.");
     expect(wrongMove(win, "f3b7", true)).toBe("You saw that you can win something, but not with Qb7+.");
     expect([rightMove(pawn, "e2f2"), rightMove(win, "f3a8"), rightMove(quiet, "a1d1")]).toEqual(["Rf2 stops it.", "Qa8+ wins it.", "Rad1 is fine."]);
     const said = [threat, win, quiet].flatMap((p) => (["threat", "win", "quiet"] as const).filter((k) => k !== p.kind).map((k) => wrongKind(p, k)));
     expect(new Set(said).size).toBe(6);
+    // The opponent often threatens something too, so this must not say that there was nothing to stop.
+    expect(wrongKind(win, "threat")).toBe("There was something better than defending: you could win something.");
   });
 });
 

@@ -93,10 +93,11 @@ Extra tools (Threat Detection, Custom Puzzles, Tools, Dashboard) are off the men
 - Recommended first: the tactic missed most in the player's games, and the one that goes wrong in the sets more than average.
 
 ## Defend
-- Two exercises. "Stop the threat": play the move the opponent threatens, then a move that stops it. "What's going on here?": half threats, a quarter wins, a quarter quiet; say which, then play. The kinds must look the same until the first answer: no rating, theme or last move, and no position in check.
+- Two exercises. "Stop the threat": play the move the opponent threatens, then a move that stops it. "What's going on here?": half threats, a quarter wins, a quarter quiet; say which, then play. The kinds must look the same until the first answer: no rating, theme or last move, and no position in check. Material gives them away too (Lichess has hardly any wins for a side that is ahead), so this exercise mostly draws threats with level material (`LEVEL_FIRST`).
 - The positions are Lichess puzzles one move earlier, from the side that went wrong. `public/defend/*.json` has the rows (types in `Rows` in `lib/defend.ts`), made by `scripts/build-defend.mjs`.
 - Results go into the drill log under the types `defend` and `whatsGoingOn`, so rating, accuracy, the Missed list and its 3 days come out of `drillStats()`, and they sync. The Drills page must leave these two out. The log only knows whether everything was right, not which question went wrong.
 - A move holds when it costs less than 10 points of win chance. Another threat counts when it does two thirds of the damage. The engine checks every unlisted move before it is called wrong. Without an engine the list decides, and a quiet move is let through.
+- About half of the wrong moves stop the threat and lose to something else. Only say "doesn't stop it" when the reply is the threat (`failure()`).
 - The summary comes after every position, right or wrong, and waits for "Next". A round has the address `/app/defend?round=<exercise>`; after a reload the overview is back.
 
 ## My Games
