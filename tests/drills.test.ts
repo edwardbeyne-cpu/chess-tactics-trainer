@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { installBrowser, type FakeStorage } from "./browser-stub";
+import { rememberStudied } from "@/lib/study-log";
 import { drilledIds, loadDrills, recordDrill } from "@/lib/drill-log";
 import {
-  DRILL_TYPES, ROUND_SIZE, afterResult, afterSkip, comesBack, drillStats, findings, loadTags, newRound, nextInRound, recommend, toPool, toSolve, type Pool, type Round, type Tags,
+  DRILL_TYPES, ROUND_SIZE, afterResult, afterSkip, drillStats, findings, loadTags, newRound, nextInRound, readyMissed, recommend, toPool, toSolve, type Pool, type Round, type Tags,
 } from "@/lib/drills";
 import { classifyMotif, type MissedTactic } from "@/lib/game-analysis";
 import * as wp from "@/lib/woodpecker";
@@ -23,11 +24,12 @@ beforeEach(() => {
   storage = installBrowser();
 });
 
+const stats = (type: string) => drillStats(loadDrills()).get(type)!;
 const ratingOf = (type: string) => drillStats(loadDrills()).get(type)?.rating ?? LEVEL;
 
 /** Plays whole rounds. `solves` decides each attempt; returns the ids in the order they were served. */
 function play(
-  type: string, solves: (id: string, tryNo: number) => boolean, busy = NONE, from = pool(type), rating = () => ratingOf(type)
+  type: string, solves: (id: string, tryNo: number, n: number) => boolean, busy = NONE, from = pool(type), rating = () => ratingOf(type)
 ): { round: Round; served: string[] } {
   let round = newRound(type, drillStats(loadDrills()).get(type), LEVEL, from);
   const served: string[] = [];
@@ -35,7 +37,7 @@ function play(
     const p = nextInRound(round, from, rating(), busy);
     if (!p) return { round, served };
     served.push(p.id);
-    const clean = solves(p.id, served.filter((id) => id === p.id).length);
+    const clean = solves(p.id, served.filter((id) => id === p.id).length, served.length);
     recordDrill({ type, id: p.id, rating: p.rating, clean, ms: 6000, level: LEVEL });
     round = afterResult(round, p.id, clean, 6000);
     vi.setSystemTime(Date.now() + 10_000);
@@ -83,37 +85,40 @@ describe("a round", () => {
     }
   });
 
-  it("marks what was missed in an earlier round", () => {
-    play("fork", () => false);
-    const { round } = play("fork", () => true);
-    expect(round.first.filter((f) => f.earlier)).toHaveLength(5);
-    expect(round.first).toHaveLength(ROUND_SIZE);
-  });
-
-  it("says rightly whether a miss comes back in this round", () => {
-    let round = newRound("fork", undefined, LEVEL, pool("fork"));
-    const said: boolean[] = [];
-    for (let i = 0; i < 4; i++) { said.push(comesBack(round, "x")); round = afterResult(round, "x", false, 1); expect(round.again.length > 0).toBe(said[i]); }
-    expect(said).toEqual([true, true, true, false]);
-  });
-
-  it("brings a missed puzzle back after three others, until it is solved", () => {
-    let missed = "";
-    const { served, round } = play("pin", (id, tryNo) => { missed ||= id; return id !== missed || tryNo === 3; });
-    const at = served.flatMap((id, i) => (id === missed ? [i] : []));
-    expect(at).toEqual([0, 4, 8]);
-    expect(round.first).toHaveLength(ROUND_SIZE);
-    expect(round.first.filter((f) => !f.clean)).toHaveLength(1);
-  });
-
-  it("ends even when nothing is ever solved, and starts the next one with those", () => {
+  it("never brings a missed puzzle back in the same round, nor in the next ones before its wait is over", () => {
     const { served, round } = play("skewer", () => false);
-    expect(round.again).toEqual([]);
-    expect(served).toHaveLength(ROUND_SIZE * 4);
-    const left = drillStats(loadDrills()).get("skewer")!.toRepeat;
-    expect(left).toHaveLength(ROUND_SIZE);
-    expect(play("skewer", () => true).served.slice(0, 5)).toEqual(left.slice(0, 5));
-    expect(drillStats(loadDrills()).get("skewer")!.toRepeat).toHaveLength(ROUND_SIZE - 5);
+    expect(served).toHaveLength(ROUND_SIZE);
+    expect(new Set(served).size).toBe(ROUND_SIZE);
+    expect(round.first.some((f) => f.clean || f.earlier)).toBe(false);
+    vi.setSystemTime(new Date(2026, 11, 27, 23, 0));
+    expect(readyMissed(stats("skewer"))).toEqual([]);
+    expect(play("skewer", () => true).served.some((id) => served.includes(id))).toBe(false);
+  });
+
+  it("starts with up to five missed ones that waited three days", () => {
+    const { served } = play("skewer", () => false);
+    vi.setSystemTime(new Date(2026, 11, 28, 0, 5));
+    expect(readyMissed(stats("skewer"))).toHaveLength(ROUND_SIZE);
+    const next = play("skewer", () => true);
+    expect(next.served).toHaveLength(ROUND_SIZE);
+    expect(next.served.slice(0, 5).every((id) => served.includes(id))).toBe(true);
+    expect(next.served.slice(5).some((id) => served.includes(id))).toBe(false);
+    expect(next.round.first.filter((f) => f.earlier)).toHaveLength(5);
+    expect(stats("skewer")).toMatchObject({ gotBack: 5 });
+    expect(stats("skewer").missed).toHaveLength(ROUND_SIZE - 5);
+  });
+
+  it("can be made of nothing but the missed ones that are ready", () => {
+    const { served } = play("pin", (_, __, n) => n > 6);
+    vi.setSystemTime(new Date(2026, 11, 28, 9, 0));
+    let round = newRound("pin", stats("pin"), LEVEL, pool("pin"), true);
+    expect(round.size).toBe(6);
+    const again: string[] = [];
+    for (let p = nextInRound(round, pool("pin"), LEVEL, NONE); p; p = nextInRound(round, pool("pin"), LEVEL, NONE)) {
+      again.push(p.id);
+      round = again.length === 2 ? afterSkip(round, p.id) : afterResult(round, p.id, true, 1);
+    }
+    expect([...again].sort()).toEqual(served.slice(0, 6).sort());
   });
 
   it("never uses a puzzle from a training set, or one that was drilled before", () => {
@@ -140,6 +145,38 @@ describe("a round", () => {
     const p = nextInRound(round, pool("fork"), LEVEL, NONE)!;
     round = afterSkip(round, p.id);
     for (let i = 0; i < 200; i++) expect(nextInRound(round, pool("fork"), LEVEL, NONE)!.id).not.toBe(p.id);
+  });
+});
+
+describe("missed drill puzzles", () => {
+  const entry = (clean: boolean, id = "x") => recordDrill({ type: "fork", id, rating: 1300, clean, ms: 5000, level: LEVEL });
+  const list = () => stats("fork").missed.map((m) => [m.id, m.misses, new Date(m.dueAt).getDate()]);
+  const day = (d: number, h = 9) => vi.setSystemTime(new Date(2026, 11, d, h, 0)); // it is the 25th
+
+  it("are only got back by a solve after three days, however often that takes", () => {
+    entry(false);
+    expect(list()).toEqual([["x", 1, 28]]);
+    day(28); entry(false);
+    expect(list()).toEqual([["x", 2, 31]]);
+    day(31); entry(true);
+    expect([list(), stats("fork").gotBack]).toEqual([[], 1]);
+    vi.setSystemTime(new Date(2027, 1, 20)); entry(false);
+    expect([stats("fork").missed[0].misses, stats("fork").gotBack]).toEqual([3, 0]);
+  });
+
+  it("wait again after being tried too soon or studied", () => {
+    entry(false); entry(true); entry(false); // how a round used to go
+    expect(list()).toEqual([["x", 1, 28]]);
+    day(27); entry(true);
+    expect(list()).toEqual([["x", 1, 30]]);
+    day(29); rememberStudied("x");
+    expect([list(), readyMissed(stats("fork"))]).toEqual([[["x", 1, 32 - 31]], []]);
+  });
+
+  it("are listed soonest first, then the most missed", () => {
+    entry(false, "a"); entry(false, "b");
+    day(28); entry(false, "b"); entry(false, "c"); entry(true, "d");
+    expect(list()).toEqual([["a", 1, 28], ["b", 2, 31], ["c", 1, 31]]);
   });
 });
 
@@ -266,9 +303,9 @@ describe("the drill log", () => {
 
   it("keeps the order when the clock is set back", () => {
     const entry = (clean: boolean) => recordDrill({ type: "fork", id: "x", rating: 1300, clean, ms: 5000, level: LEVEL });
-    entry(false);
-    vi.setSystemTime(Date.now() - DAY);
     entry(true);
-    expect(drillStats(loadDrills()).get("fork")!.toRepeat).toEqual([]);
+    vi.setSystemTime(Date.now() - DAY);
+    entry(false);
+    expect(stats("fork").missed).toHaveLength(1);
   });
 });

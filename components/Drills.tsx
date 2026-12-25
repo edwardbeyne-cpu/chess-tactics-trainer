@@ -4,18 +4,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { TacticBoard } from "@/components/TacticBoard";
+import MissedCard, { inDays, type MissedItem } from "@/components/MissedCard";
 import StockfishAnalysis from "@/components/StockfishAnalysis";
+import StudyMissed, { type StudyItem } from "@/components/StudyMissed";
 import { seconds, Stopwatch } from "@/components/Stopwatch";
 import { getAnalysisState, loadAnalysis, subscribeAnalysis, type AnalysisState } from "@/lib/analysis-runner";
 import { loadDrills, recordDrill, type DrillLog } from "@/lib/drill-log";
 import {
   DRILL_GROUPS, ROUND_SIZE,
-  afterResult, afterSkip, comesBack, drillStats, drillType, findings, fitting, loadPool, loadTags, newRound, nextInRound, recommend, toSolve,
+  afterResult, afterSkip, drillStats, drillType, findings, fitting, loadPool, loadTags, newRound, nextInRound, readyMissed, recommend, toSolve,
   type DrillPuzzle, type DrillStats, type DrillType, type Evidence, type Findings, type Pool, type Recommendation, type Round, type Tags,
 } from "@/lib/drills";
 import { getUsername } from "@/lib/profile";
 import { sync } from "@/lib/sync/client";
-import { loadStore, playerLevel, type WoodpeckerStore } from "@/lib/woodpecker";
+import { rememberStudied, rememberTried, triedMoves } from "@/lib/study-log";
+import { daysUntil, loadStore, MISSED_WAIT_DAYS, playerLevel, type WoodpeckerStore } from "@/lib/woodpecker";
 
 const CARD: React.CSSProperties = {
   backgroundColor: "#13132b", border: "1px solid #2e3a5c", borderRadius: "12px", padding: "1rem 1.1rem",
@@ -144,6 +147,8 @@ function Overview({ data }: { data: Data }) {
         </div>
       )}
 
+      <MissedByType stats={stats} />
+
       {DRILL_GROUPS.map((group) => (
         <section key={group.name}>
           <h2 style={{ color: "#e2e8f0", fontSize: "1.02rem", fontWeight: 800, margin: "0.4rem 0 0.6rem" }}>{group.name}</h2>
@@ -153,6 +158,31 @@ function Overview({ data }: { data: Data }) {
         </section>
       ))}
     </div>
+  );
+}
+
+/** Where missed puzzles are waiting, the ones that are ready first. */
+function MissedByType({ stats }: { stats: Map<string, DrillStats> }) {
+  const list = [...stats].flatMap(([id, s]) => {
+    const type = drillType(id);
+    return type && s.missed.length > 0 ? [{ type, all: s.missed.length, ready: readyMissed(s).length, next: s.missed[0].dueAt }] : [];
+  }).sort((a, b) => b.ready - a.ready || a.next - b.next || b.all - a.all);
+  if (list.length === 0) return null;
+  return (
+    <section aria-label="Missed puzzles" style={CARD}>
+      <h2 style={{ color: "#e2e8f0", fontSize: "1rem", fontWeight: 800, margin: "0 0 0.2rem" }}>Missed</h2>
+      <p style={{ ...TEXT, fontSize: "0.88rem" }}>Study them any time. Each one can be tried again after {MISSED_WAIT_DAYS} days.</p>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginTop: "0.8rem" }}>
+        {list.map((m) => (
+          <Link key={m.type.id} href={linkTo(m.type)} style={{ ...QUIET, borderColor: m.ready > 0 ? "#b45309" : "#3a4a6a", color: "#e2e8f0" }}>
+            {m.type.name}{" "}
+            <span style={{ color: m.ready > 0 ? "#fbbf24" : "#94a3b8", fontWeight: 400 }}>
+              {m.ready > 0 ? `${m.ready} of ${m.all} ready` : `${m.all}, ready ${inDays(daysUntil(m.next))}`}
+            </span>
+          </Link>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -205,7 +235,9 @@ function Drill({ type, data, onChange }: { type: DrillType; data: Data; onChange
   const [failed, setFailed] = useState(false);
   const [round, setRound] = useState<Round | null>(null);
   const [puzzle, setPuzzle] = useState<DrillPuzzle | null>(null);
-  const [served, setServed] = useState(0); // a new board for every puzzle, also when the same one returns
+  const [served, setServed] = useState(0); // a new board for every puzzle
+  const [study, setStudy] = useState<StudyItem[] | null>(null);
+  const [result, setResult] = useState<string | null>(null);
   const [saveFailed, setSaveFailed] = useState(false);
   const stats = data.stats.get(type.id);
   const busy = useMemo(() => new Set(data.store.sets.flatMap((s) => s.puzzles.map((p) => p.id))), [data.store]);
@@ -231,18 +263,44 @@ function Drill({ type, data, onChange }: { type: DrillType; data: Data; onChange
     if (!p) onChange();
   }, [type.id, data.level, pool, busy, onChange]);
 
-  const start = useCallback(() => {
+  const start = useCallback((onlyMissed: boolean) => {
     if (!pool) return;
     const now = drillStats(loadDrills()).get(type.id);
-    serve(newRound(type.id, now, data.level, pool));
+    setResult(null);
+    serve(newRound(type.id, now, data.level, pool, onlyMissed));
     window.scrollTo({ top: 0 });
   }, [serve, type.id, data.level, pool]);
+
+  /** Those still waiting: one that is ready gets its real try first. */
+  const startStudy = useCallback(() => {
+    const tried = triedMoves();
+    const now = drillStats(loadDrills()).get(type.id);
+    setResult(null);
+    setStudy((now?.missed ?? []).filter((m) => daysUntil(m.dueAt) > 0).reverse().flatMap((m) => {
+      const p = pool?.get(m.id);
+      const board = p && toSolve(p);
+      return board ? [{ key: m.id, label: `Rated ${m.rating}`, ...board, rating: m.rating, theme: type.id, misses: m.misses, tried: tried.get(m.id) }] : [];
+    }));
+    window.scrollTo({ top: 0 });
+  }, [pool, type.id]);
+  const seen = useCallback((item: StudyItem) => rememberStudied(item.key), []);
+  const stopStudy = useCallback((n: number) => {
+    setStudy(null);
+    setResult(`You studied ${n === 1 ? "one puzzle" : `${n} puzzles`}. Try ${n === 1 ? "it" : "them"} for real ${inDays(MISSED_WAIT_DAYS)}.`);
+    onChange();
+    window.scrollTo({ top: 0 });
+  }, [onChange]);
 
   const record = useCallback((p: DrillPuzzle, clean: boolean, ms: number) => {
     setSaveFailed(!recordDrill({ type: type.id, id: p.id, rating: p.rating, clean, ms, level: data.level }));
     setRound((r) => r && afterResult(r, p.id, clean, ms));
   }, [type.id, data.level]);
 
+  if (study && study.length > 0) return <StudyMissed items={study} onSeen={seen} onDone={stopStudy} />;
+
+  const playing = round !== null && puzzle !== null;
+  const waiting = (stats?.missed ?? []).filter((m) => daysUntil(m.dueAt) > 0).length;
+  const missed: MissedItem[] = (stats?.missed ?? []).map((m) => ({ key: m.id, label: `Rated ${m.rating}`, misses: m.misses, dueAt: m.dueAt }));
   return (
     <div style={{ maxWidth: "1100px", margin: "0 auto", display: "flex", flexDirection: "column", gap: "0.9rem" }}>
       <Link href="/app/drills" style={{ color: "#93c5fd", fontSize: "0.9rem", textDecoration: "none", alignSelf: "flex-start" }}>← All drills</Link>
@@ -252,9 +310,12 @@ function Drill({ type, data, onChange }: { type: DrillType; data: Data; onChange
         </div>
       )}
       {failed ? <NotLoaded onAgain={load} />
-        : !round ? <Intro type={type} data={data} stats={stats} supply={pool && fitting(pool, stats?.rating ?? data.level)} onStart={start} />
+        : !round ? <Intro type={type} data={data} stats={stats} supply={pool && fitting(pool, stats?.rating ?? data.level)} onStart={() => start(false)} />
         : puzzle ? <Playing key={served} type={type} round={round} puzzle={puzzle} onResult={record} onNext={() => serve(round)} onSkip={() => serve(afterSkip(round, puzzle.id))} />
-        : <Finished type={type} round={round} stats={stats} onAgain={start} />}
+        : <Finished type={type} round={round} stats={stats} waiting={waiting} onStudy={startStudy} onAgain={() => start(false)} />}
+      {!failed && pool && !playing && (
+        <MissedCard items={missed} back={stats?.gotBack ?? 0} how="solve it on the first try" result={result} onTry={() => start(true)} onStudy={startStudy} />
+      )}
     </div>
   );
 }
@@ -282,7 +343,7 @@ function Intro({ type, data, stats, supply, onStart }: {
       )}
       <button disabled={supply === null} style={{ ...PRIMARY, marginTop: "1.2rem", opacity: supply === null ? 0.55 : 1 }} onClick={onStart}>Start {ROUND_SIZE} puzzles</button>
       <p style={{ ...TEXT, fontSize: "0.86rem", marginTop: "0.8rem" }}>
-        A puzzle you miss comes back a few puzzles later.
+        A puzzle you miss goes on your Missed list, to study and to try again after {MISSED_WAIT_DAYS} days.
         {supply !== null && supply < 3 * ROUND_SIZE ? ` There are only ${supply} of these near your level, so they repeat after a few rounds.` : ""}
       </p>
     </div>
@@ -304,11 +365,8 @@ function Playing({ type, round, puzzle, onResult, onNext, onSkip }: {
   type: DrillType; round: Round; puzzle: DrillPuzzle;
   onResult: (p: DrillPuzzle, clean: boolean, ms: number) => void; onNext: () => void; onSkip: () => void;
 }) {
-  // Both stay as they were when the puzzle was served; the result changes `round`.
-  const [repeat] = useState(() => round.first.some((f) => f.id === puzzle.id));
   const [board] = useState(() => toSolve(puzzle)!);
-  const [earlier] = useState(() => !repeat && round.carry.includes(puzzle.id));
-  const [back] = useState(() => (comesBack(round, puzzle.id) ? "in this round" : "in your next round"));
+  const earlier = round.carry.includes(puzzle.id);
   const [startedAt, setStartedAt] = useState(() => Date.now());
   const [stoppedAt, setStoppedAt] = useState<number | null>(null);
   const [message, setMessage] = useState<{ good: boolean; text: string } | null>(null);
@@ -325,14 +383,14 @@ function Playing({ type, round, puzzle, onResult, onNext, onSkip }: {
     const ms = Date.now() - startedAt;
     const usedHint = !!opts?.usedHint;
     setStoppedAt(Date.now());
-    if (opts?.played) setTried(opts.played);
+    if (opts?.played) { setTried(opts.played); rememberTried(puzzle.id, opts.played); }
     if (scored.current) {
-      setMessage({ good: correct, text: correct || usedHint ? `That's it. You'll see it again ${back}.` : "Not that one either." });
+      setMessage({ good: correct, text: correct || usedHint ? `That's it. It counts once you solve it ${inDays(MISSED_WAIT_DAYS)}.` : "Not that one either." });
     } else {
       scored.current = true;
       onResult(puzzle, correct && !usedHint, ms);
-      setMessage(correct && !usedHint ? { good: true, text: repeat || earlier ? `${seconds(ms)}. Got it this time.` : `${seconds(ms)}. Right first time.` }
-        : { good: false, text: usedHint ? `Solved with a hint. It comes back ${back}.` : `Missed. It comes back ${back}.` });
+      setMessage(correct && !usedHint ? { good: true, text: earlier ? `${seconds(ms)}. You got it back.` : `${seconds(ms)}. Right first time.` }
+        : { good: false, text: `${usedHint ? "Solved with a hint, so it counts as missed." : earlier ? "Missed again." : "Missed."} Try it again ${inDays(MISSED_WAIT_DAYS)}.` });
     }
     if (correct || usedHint) {
       stay();
@@ -354,12 +412,12 @@ function Playing({ type, round, puzzle, onResult, onNext, onSkip }: {
       <div style={{ ...CARD, padding: "0.8rem 0 1rem" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.6rem", padding: "0 0.9rem 0.6rem" }}>
           <div style={{ minWidth: 0 }}>
-            <div style={{ color: repeat ? "#fbbf24" : "#e2e8f0", fontWeight: 800, fontSize: "0.98rem" }}>
-              {type.name} · {repeat ? "once more" : `${counted ? done : done + 1} of ${round.size}`}
+            <div style={{ color: earlier ? "#fbbf24" : "#e2e8f0", fontWeight: 800, fontSize: "0.98rem" }}>
+              {type.name} · {counted ? done : done + 1} of {round.size}
             </div>
             {/* Room for two lines, so that the board stays where it is on a phone. */}
             <div aria-live="polite" className="drill-status" style={{ fontSize: "0.86rem", fontWeight: message ? 600 : 400, lineHeight: 1.4, color: message ? (message.good ? "#4ade80" : "#fca5a5") : "#94a3b8" }}>
-              {message?.text ?? (round.again.length > 0 ? `${round.again.length} to repeat` : "Find the best move")}
+              {message?.text ?? (earlier ? "You missed this one before" : "Find the best move")}
             </div>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "0.7rem", flexShrink: 0 }}>
@@ -381,7 +439,7 @@ function Playing({ type, round, puzzle, onResult, onNext, onSkip }: {
           showAnalysis={studying}
           onAnalyzeClick={study}
           quiet
-          missedNote={`It comes back ${back}.`}
+          missedNote="It's on your Missed list until you get it back."
         />
       </div>
       {studying && (
@@ -394,7 +452,10 @@ function Playing({ type, round, puzzle, onResult, onNext, onSkip }: {
   );
 }
 
-function Finished({ type, round, stats, onAgain }: { type: DrillType; round: Round; stats?: DrillStats; onAgain: () => void }) {
+function Finished({ type, round, stats, waiting, onStudy, onAgain }: {
+  type: DrillType; round: Round; stats?: DrillStats; /** missed puzzles to study */ waiting: number; onStudy: () => void; onAgain: () => void;
+}) {
+  const missedNow = round.first.some((f) => !f.clean);
   const fresh = round.first.filter((f) => !f.earlier);
   const clean = fresh.filter((f) => f.clean);
   const earlier = round.first.filter((f) => f.earlier);
@@ -406,7 +467,7 @@ function Finished({ type, round, stats, onAgain }: { type: DrillType; round: Rou
       <h1 style={{ ...H1, color: "#4ade80" }}>Round done</h1>
       <p style={{ ...TEXT, color: "#cbd5e1" }}>
         {fresh.length > 0 && `${clean.length} of ${fresh.length} right on the first try${average === null ? "" : `, ${seconds(average)} on average`}. `}
-        {earlier.length > 0 && `${earlier.filter((f) => f.clean).length} of ${earlier.length} you missed earlier solved.`}
+        {earlier.length > 0 && `You got back ${earlier.filter((f) => f.clean).length} of ${earlier.length} you had missed before.`}
         {round.first.length === 0 && "No puzzle was played in this round."}
       </p>
       <dl style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", gap: "0.8rem", margin: "1rem 0 1.2rem" }}>
@@ -414,7 +475,8 @@ function Finished({ type, round, stats, onAgain }: { type: DrillType; round: Rou
         {stats && <Fact label="Since you started" value={`${stats.rating - stats.startRating >= 0 ? "+" : "−"}${Math.abs(stats.rating - stats.startRating)}`} note={`${stats.tried} puzzles`} />}
       </dl>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
-        <button style={PRIMARY} onClick={onAgain}>Another {ROUND_SIZE}</button>
+        {missedNow && waiting > 0 && <button style={PRIMARY} onClick={onStudy}>Study {waiting === 1 ? "the one" : `the ${waiting}`} you missed</button>}
+        <button style={missedNow && waiting > 0 ? { ...QUIET, padding: "0.8rem 1.2rem" } : PRIMARY} onClick={onAgain}>Another {ROUND_SIZE}</button>
         <Link href="/app/drills" style={{ ...QUIET, padding: "0.8rem 1.2rem" }}>All drills</Link>
       </div>
     </div>

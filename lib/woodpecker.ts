@@ -11,14 +11,14 @@
  *   1. Blocks. A set is split into blocks of 50. Only unlocked blocks are
  *      served; mastering all 50 unlocks the next.
  *   2. Practice. Unmastered puzzles in unlocked blocks come round in a cycle
- *      until each one is mastered.
+ *      until each one is mastered, or missed.
  *   3. Reviews. A mastered puzzle comes back after 1, 3, 7 and 21 days.
  *      Passing moves it to the next interval; a slow solve sends it back to
  *      practice. After the last review it is learned.
- *   4. Missed. Solving a puzzle minutes after missing it proves little. So one
- *      that was ever missed is only settled by a solve after 3 days: its
- *      reviews start there, and missing a mastered puzzle starts the 3 days
- *      again. Blocks and sets do not wait for that.
+ *   4. Missed. Solving a puzzle minutes after missing it only shows a fresh
+ *      memory. So a missed puzzle waits 3 days before it can count again, and
+ *      practising or studying it in between starts the 3 days over. Blocks and
+ *      sets do not wait for it.
  *
  * Reviews are always served before new practice. Puzzles never repeat across
  * sets, and each new set starts at a higher rating than the last.
@@ -168,6 +168,7 @@ function reconcile(store: WoodpeckerStore): WoodpeckerStore {
   let changed = false;
   for (const set of store.sets) {
     const rule = setRule(set);
+    for (const p of set.puzzles) if (moveToMissed(p, rule)) changed = true;
     if (!set.completedAt && set.puzzles.length > 0 && set.puzzles.every((p) => isDone(p, rule))) {
       set.completedAt = Date.now();
       changed = true;
@@ -196,17 +197,23 @@ function reconcile(store: WoodpeckerStore): WoodpeckerStore {
     }
     if (unlockFinishedBlocks(set)) changed = true;
     if (scheduleBacklog(set)) changed = true;
-    for (const p of set.puzzles) {
-      // Missed at some point and due after a day, from before such puzzles waited longer.
-      if (missCount(p) === 0 || p.dueAt == null || (p.reviewStage ?? 0) >= MISSED_STAGE) continue;
-      p.reviewStage = MISSED_STAGE;
-      p.dueAt = Math.max(p.dueAt, dayStart(MISSED_WAIT_DAYS, p.lastAttemptAt));
-      changed = true;
-    }
   }
   if (separateNumbers(store.sets)) changed = true;
   if (changed) saveStore(store);
   return store;
+}
+
+/**
+ * Missed puzzles used to come back in the same block, and after mastering them
+ * there the next day. Give those the wait they would get now. What was mastered
+ * that way stays mastered, but is on the list.
+ */
+function moveToMissed(p: WoodpeckerPuzzle, rule: MasteryRule): boolean {
+  if (missCount(p) === 0 || (p.reviewStage ?? 0) >= MISSED_STAGE) return false;
+  if (!isMastered(p, rule)) p.bestTimeMs = null;
+  p.reviewStage = MISSED_STAGE;
+  p.dueAt = Math.max(p.dueAt ?? 0, dayStart(MISSED_WAIT_DAYS, p.lastAttemptAt));
+  return true;
 }
 
 /**
@@ -270,7 +277,7 @@ function syncFromSaved(store: WoodpeckerStore): void {
 }
 
 /** Local midnight, `offsetDays` from today (or from the day of `from`). Date maths keeps DST changes right. */
-function dayStart(offsetDays = 0, from = Date.now()): number {
+export function dayStart(offsetDays = 0, from = Date.now()): number {
   const d = new Date(from);
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() + offsetDays).getTime();
 }
@@ -327,12 +334,12 @@ export function inMissed(p: WoodpeckerPuzzle): boolean {
   return missCount(p) > 0 && (p.reviewStage ?? 0) <= MISSED_STAGE;
 }
 
-/** Mastered once, then missed: nothing to practise until its date. */
+/** Missed: not in the practice cycle, but back on its date. */
 function waitsInMissed(p: WoodpeckerPuzzle): boolean {
   return p.bestTimeMs === null && p.dueAt != null && inMissed(p);
 }
 
-/** Mastered, now or before it was missed again. That is what blocks and sets ask for. */
+/** Mastered, or waiting in "Missed". That is what blocks and sets ask for. */
 function isDone(p: WoodpeckerPuzzle, rule: MasteryRule): boolean {
   return isMastered(p, rule) || waitsInMissed(p);
 }
@@ -371,6 +378,7 @@ export function setMasteryRule(store: WoodpeckerStore, setId: string, rule: Mast
     p.dueAt = null;
     p.reviewStage = 0;
     p.editedAt = set.ruleAt;
+    moveToMissed(p, rule);
   }
   unlockFinishedBlocks(set);
   scheduleBacklog(set);
@@ -474,16 +482,16 @@ export function dueReviews(store: WoodpeckerStore, kind: SetKind): PuzzleRef[] {
 
 export interface MissedPuzzle extends PuzzleRef {
   misses: number;
-  /** When it can be tried again. null while it still comes round in its block. */
-  dueAt: number | null;
+  /** When it can be tried again. */
+  dueAt: number;
 }
 
 /** Everything in "Missed" for this kind of session: soonest first, then the most missed. */
 export function missedPuzzles(store: WoodpeckerStore, kind: SetKind): MissedPuzzle[] {
   return store.sets
     .filter((set) => sameSession(set.kind, kind))
-    .flatMap((set) => set.puzzles.flatMap((p, index) => (inMissed(p) ? [{ setId: set.id, index, misses: missCount(p), dueAt: p.dueAt ?? null }] : [])))
-    .sort((a, b) => (a.dueAt ?? Infinity) - (b.dueAt ?? Infinity) || b.misses - a.misses);
+    .flatMap((set) => set.puzzles.flatMap((p, index) => (inMissed(p) ? [{ setId: set.id, index, misses: missCount(p), dueAt: p.dueAt ?? 0 }] : [])))
+    .sort((a, b) => a.dueAt - b.dueAt || b.misses - a.misses);
 }
 
 /** Missed once, and solved after the wait since. */
@@ -592,7 +600,7 @@ export interface AttemptOutcome {
   inMissed: boolean;
   /** This attempt took it out of "Missed". */
   gotBack: boolean;
-  /** Tried before its wait in "Missed" was over: that changes nothing about its date. */
+  /** Tried before its wait in "Missed" was over: practice, which starts the wait over. */
   early: boolean;
   /** 1-based number of the block this attempt opened, if any. */
   unlockedBlock: number | null;
@@ -625,17 +633,17 @@ export function recordAttempt(store: WoodpeckerStore, a: AttemptInput): AttemptO
     p.reviewStage = MISSED_STAGE;
     p.dueAt = dayStart(MISSED_WAIT_DAYS);
   };
-  // In a live set a puzzle joins the practice cycle right away. A finished set
-  // is no longer cycled, so there it returns another day instead.
+  // Right but slow. In a live set it joins the practice cycle right away. A
+  // finished set is no longer cycled, so there it returns tomorrow instead.
   const backToPractice = () => {
-    if (wasComplete && missCount(p) > 0) return waitInMissed();
     p.reviewStage = 0;
     p.dueAt = wasComplete ? dayStart(1) : null;
   };
 
-  if (a.isRetry) {
-    // Straight after seeing it go wrong: useful practice, but proves nothing.
+  if (a.isRetry || early) {
+    // Too soon after it went wrong: useful practice, but proves nothing.
     p.lastAttemptAt = laterThan(p.lastAttemptAt);
+    if (wasInMissed) p.dueAt = dayStart(MISSED_WAIT_DAYS);
   } else {
     p.attempts += 1;
     p.lastAttemptAt = laterThan(p.lastAttemptAt);
@@ -646,24 +654,23 @@ export function recordAttempt(store: WoodpeckerStore, a: AttemptInput): AttemptO
 
     if (!clean) {
       p.bestTimeMs = null;
-      if (p.masteredAt !== undefined) waitInMissed();
-      else backToPractice();
+      waitInMissed();
     } else {
       p.solves += 1;
       const day = todayKey();
       store.solvedByDay[day] = (store.solvedByDay[day] ?? 0) + 1;
       const inTime = rule === "anySolve" || a.solveTimeMs < MASTERY_MS;
-      if (wasReview && !inTime) {
+      if (wasReview && !inTime && missCount(p) > 0) {
+        p.bestTimeMs = null; // speeding up now would again be from memory
+        waitInMissed();
+      } else if (wasReview && !inTime) {
         p.bestTimeMs = a.solveTimeMs; // found it, but no longer quickly
         backToPractice();
-      } else if (inTime || !early) {
+      } else {
         p.bestTimeMs = Math.min(p.bestTimeMs ?? Infinity, a.solveTimeMs);
-        if (inTime && wasReview) {
-          p.reviewStage = wasMastered || wasInMissed ? (p.reviewStage ?? 0) + 1 : 0;
+        if (inTime && (wasReview || !wasMastered)) {
+          p.reviewStage = wasReview && (wasMastered || wasInMissed) ? (p.reviewStage ?? 0) + 1 : 0;
           p.dueAt = isLearned(p) ? null : dayStart(REVIEW_DAYS[p.reviewStage]);
-        } else if (inTime && !wasMastered && !early) {
-          p.reviewStage = missCount(p) > 0 ? MISSED_STAGE : 0;
-          p.dueAt = dayStart(REVIEW_DAYS[p.reviewStage]);
         }
       }
     }
@@ -696,6 +703,15 @@ export function recordAttempt(store: WoodpeckerStore, a: AttemptInput): AttemptO
     unlockedBlock: openAfter > openBefore ? openAfter : null,
     saved: saveStore(store),
   };
+}
+
+/** Looking at a missed puzzle again starts its wait over. The date only ever moves back. */
+export function markStudied(store: WoodpeckerStore, refs: PuzzleRef[]): void {
+  for (const { setId, index } of refs) {
+    const p = store.sets.find((s) => s.id === setId)?.puzzles[index];
+    if (p && inMissed(p)) p.dueAt = Math.max(p.dueAt ?? 0, dayStart(MISSED_WAIT_DAYS));
+  }
+  saveStore(store);
 }
 
 /** Move the sequential cursor past `index` without recording an attempt. */

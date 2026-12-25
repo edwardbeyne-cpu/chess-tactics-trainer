@@ -18,6 +18,8 @@ import { createSyncHandler } from "@/server/sync/handler";
 import { MemoryStore } from "@/server/sync/memory-store";
 
 const FAST = 5_000;
+/** Right, but too slow to master: the puzzle can still be mastered the same day. */
+const SLOWLY = { solveTimeMs: 20_000 };
 /** More with SYNC_SEEDS=40 when the merge rules change. */
 const SEEDS = Array.from({ length: Number(process.env.SYNC_SEEDS ?? 3) }, (_, i) => i + 1);
 const SLOW = 20_000;
@@ -657,7 +659,7 @@ describe("odd situations", () => {
     const ids = phone.set.puzzles.slice(10, 40).map((p) => p.id);
     phone.online = false;
     await withClock(5 * HOUR, () => {
-      for (const id of ids) phone.attempt(phone.set.id, id, { correct: false });
+      for (const id of ids) phone.attempt(phone.set.id, id, SLOWLY);
       phone.on(() => updateTacticsRating(1700, false));
       phone.storage.setItem("ctt_board_theme", "green");
       phone.on(() => phone.engine.tick());
@@ -675,9 +677,9 @@ describe("odd situations", () => {
     expect(await phone.sync()).toBe("ok");
     for (const id of ids.slice(15)) phone.attempt(phone.set.id, id);
     expect(await phone.sync()).toBe("ok");
-    expect([mastered(phone), today(phone)]).toEqual([40, 40]);
+    expect([mastered(phone), today(phone)]).toEqual([40, 70]);
     await laptop.sync();
-    expect([mastered(laptop), today(laptop)]).toEqual([40, 40]);
+    expect([mastered(laptop), today(laptop)]).toEqual([40, 70]);
     // What the laptop does next is later, and has to win.
     pass(60);
     laptop.attempt(laptop.set.id, ids[0], { correct: false });
@@ -698,7 +700,7 @@ describe("odd situations", () => {
     const { laptop, phone } = await pair();
     const id = phone.set.puzzles[30].id;
     await withClock(5 * HOUR, async () => {
-      phone.attempt(phone.set.id, id, { correct: false });
+      phone.attempt(phone.set.id, id, SLOWLY);
       await phone.on(() => phone.engine.sync(false)); // like the timer: straight to the push
       expect(phone.phase).toBe("clock");
     });
@@ -715,12 +717,12 @@ describe("odd situations", () => {
   it("goes by the order of events when one clock is 9 minutes fast and another 9 minutes slow", async () => {
     const { laptop, phone } = await pair();
     const setId = laptop.set.id;
-    const id = laptop.set.puzzles[30].id;
-    for (const correct of [true, false, true]) {
+    for (const [n, correct] of [true, false, true].entries()) {
+      const id = laptop.set.puzzles[30 + n].id;
       pass(20);
       await withClock(9 * MINUTE, async () => {
         await laptop.sync();
-        laptop.attempt(setId, id, { correct: !correct });
+        laptop.attempt(setId, id, correct ? SLOWLY : {});
         laptop.on(() => updateTacticsRating(1700, false));
         expect(await laptop.sync()).toBe("ok");
       });
@@ -921,10 +923,10 @@ describe("weeks of random training on three devices", () => {
         const index = rand() < 0.2 ? Math.floor(rand() * Math.min(set.puzzles.length, wp.unlockedBlocks(set) * 50)) : next.index;
         const id = set.puzzles[index].id;
         const correct = rand() < 0.85;
-        d.attempt(set.id, id, { correct, solveTimeMs: rand() < 0.8 ? FAST : SLOW });
+        const { early } = d.attempt(set.id, id, { correct, solveTimeMs: rand() < 0.8 ? FAST : SLOW });
         const after = d.store.sets.find((s) => s.id === set.id)!;
         note(after, after.puzzles.find((p) => p.id === id)!);
-        if (correct) { const day = dayKey(); solves[day] = (solves[day] ?? 0) + 1; }
+        if (correct && !early) { const day = dayKey(); solves[day] = (solves[day] ?? 0) + 1; }
       }
       for (const s of d.store.sets) blocks.set(s.id, Math.max(blocks.get(s.id) ?? 0, wp.unlockedBlocks(s)));
       if (rand() < 0.5) await d.sync();

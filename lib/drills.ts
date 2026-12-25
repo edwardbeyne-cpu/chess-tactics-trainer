@@ -4,12 +4,17 @@
  *
  *   recommend()   which types to drill, from the player's games and sets
  *   drillStats()  rating and accuracy per type, from the drill log
- *   newRound() …  a round of 20, in which a missed puzzle returns until solved
+ *   newRound() …  a round of 20
+ *
+ * A missed puzzle does not come back in the same round: that would only test a
+ * fresh memory. It goes on the list of its type and can be tried again after 3
+ * days. Practising or studying it in between starts the 3 days over.
  */
 
 import { loadDrills, type DrillLog } from "@/lib/drill-log";
 import type { MissedTactic, MotifStat } from "@/lib/game-analysis";
-import { applyFirstMove, type WoodpeckerStore } from "@/lib/woodpecker";
+import { studiedAt } from "@/lib/study-log";
+import { applyFirstMove, dayStart, MISSED_WAIT_DAYS, type WoodpeckerStore } from "@/lib/woodpecker";
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
@@ -150,29 +155,43 @@ const DAY_MS = 86_400_000;
 const FORGOTTEN_AFTER_MS = 30 * DAY_MS;
 const RECENT = 20;
 
+export interface MissedDrill {
+  id: string;
+  rating: number;
+  misses: number;
+  /** When it can be tried again. */
+  dueAt: number;
+}
+
 export interface DrillStats {
   startRating: number;
   rating: number;
-  /** First tries only: repeats inside a round are practice. */
+  /** First tries only, and those after a month. */
   tried: number;
   clean: number;
   /** Every attempt in the last 30 days, repeats included. */
   lately: number;
   /** The last 20 first tries. */
   recent: { tried: number; clean: number; medianMs: number | null };
-  /** Missed the last time they came up, oldest first. */
-  toRepeat: string[];
+  /** Missed, and not yet solved after the wait: soonest first, then the most missed. */
+  missed: MissedDrill[];
+  /** Missed once, and solved after the wait. */
+  gotBack: number;
 }
 
-export function drillStats(drills: DrillLog, now = Date.now()): Map<string, DrillStats> {
+export function drillStats(drills: DrillLog, now = Date.now(), studied = studiedAt()): Map<string, DrillStats> {
   const out = new Map<string, DrillStats>();
-  const work = new Map<string, { seen: Map<string, number>; open: Set<string>; tries: Array<{ clean: boolean; ms: number }> }>();
+  const work = new Map<string, {
+    seen: Map<string, number>; tries: Array<{ clean: boolean; ms: number }>;
+    /** Every puzzle that was ever missed. The wait counts from `since`; null once it was solved after it. */
+    missed: Map<string, { rating: number; misses: number; since: number | null }>;
+  }>();
   for (const [at, type, id, rating, clean, ms, startRating = rating] of [...drills.log].sort((a, b) => a[0] - b[0])) {
     let s = out.get(type);
     let w = work.get(type);
     if (!s || !w) {
-      s = { startRating, rating: startRating, tried: 0, clean: 0, lately: 0, recent: { tried: 0, clean: 0, medianMs: null }, toRepeat: [] };
-      w = { seen: new Map(), open: new Set(), tries: [] };
+      s = { startRating, rating: startRating, tried: 0, clean: 0, lately: 0, recent: { tried: 0, clean: 0, medianMs: null }, missed: [], gotBack: 0 };
+      w = { seen: new Map(), tries: [], missed: new Map() };
       out.set(type, s);
       work.set(type, w);
     }
@@ -185,16 +204,23 @@ export function drillStats(drills: DrillLog, now = Date.now()): Map<string, Dril
     }
     if (now - at < FORGOTTEN_AFTER_MS) s.lately++;
     w.seen.set(id, at);
-    w.open.delete(id);
-    if (!clean) w.open.add(id);
+    const m = w.missed.get(id);
+    // Too soon: practice, right or wrong. Rounds used to repeat a missed puzzle at once.
+    if (m && m.since !== null && at < dayStart(MISSED_WAIT_DAYS, m.since)) m.since = at;
+    else if (!clean) w.missed.set(id, { rating, misses: (m?.misses ?? 0) + 1, since: at });
+    else if (m) m.since = null;
   }
   for (const [type, s] of out) {
-    const { open, tries } = work.get(type)!;
+    const { missed, tries } = work.get(type)!;
     const recent = tries.slice(-RECENT);
     const times = recent.filter((t) => t.clean).map((t) => t.ms).sort((a, b) => a - b);
     s.rating = Math.round(s.rating);
     s.recent = { tried: recent.length, clean: times.length, medianMs: times.length ? times[Math.floor(times.length / 2)] : null };
-    s.toRepeat = [...open];
+    for (const [id, m] of missed) {
+      if (m.since === null) s.gotBack++;
+      else s.missed.push({ id, rating: m.rating, misses: m.misses, dueAt: dayStart(MISSED_WAIT_DAYS, Math.max(m.since, studied.get(id) ?? 0)) });
+    }
+    s.missed.sort((a, b) => a.dueAt - b.dueAt || b.misses - a.misses);
   }
   return out;
 }
@@ -297,12 +323,8 @@ export function recommend(f: Findings, stats: Map<string, DrillStats>, max = 3):
 // ── A round ─────────────────────────────────────────────────────────────────
 
 export const ROUND_SIZE = 20;
-/** Misses from earlier rounds that open a new one. */
+/** Missed puzzles whose wait is over that open a new round. */
 const CARRY_OVER = 5;
-/** Other puzzles before a missed one returns: long enough to have to find it again. */
-const REPEAT_AFTER = 3;
-/** Then it waits for the next round instead. */
-const MAX_TRIES = 4;
 /** Aim for about three out of four right: hard enough to learn from, easy enough to repeat a lot. */
 const BEST_FIT = [-300, -50] as const;
 /** Still useful. Puzzles in here are repeated before the drill turns to ones that are far too easy or hard. */
@@ -311,22 +333,26 @@ const GOOD_FIT = [-400, 50] as const;
 export interface Round {
   type: string;
   size: number;
-  /** Earlier misses still to be served. */
+  /** Missed earlier, and ready to be tried again. */
   carry: string[];
-  /** Puzzles done in this round, with the first result of each. */
+  /** Nothing but those. */
+  onlyMissed: boolean;
+  /** Puzzles done in this round, with the result of each. */
   first: Array<{ id: string; clean: boolean; ms: number; /** missed in an earlier round */ earlier?: boolean }>;
-  /** Missed in this round. Each returns once `turn` has reached `from`. */
-  again: Array<{ id: string; from: number; tries: number }>;
-  turn: number;
   /** Skipped: not again in this round. */
   skipped: string[];
   ratingBefore: number;
 }
 
-export function newRound(type: string, stats: DrillStats | undefined, level: number, pool: Pool): Round {
+/** Missed puzzles that have waited long enough. */
+export const readyMissed = (stats: DrillStats | undefined, now = Date.now()): MissedDrill[] => (stats?.missed ?? []).filter((m) => m.dueAt <= now);
+
+export function newRound(type: string, stats: DrillStats | undefined, level: number, pool: Pool, onlyMissed = false): Round {
+  const ready = readyMissed(stats).map((m) => m.id).filter((id) => pool.has(id));
   return {
-    type, size: ROUND_SIZE, turn: 0, first: [], again: [], skipped: [],
-    carry: (stats?.toRepeat ?? []).filter((id) => pool.has(id)).slice(0, CARRY_OVER),
+    type, onlyMissed, first: [], skipped: [],
+    size: onlyMissed ? ready.length : ROUND_SIZE,
+    carry: onlyMissed ? ready : ready.slice(0, CARRY_OVER),
     ratingBefore: stats?.rating ?? level,
   };
 }
@@ -338,13 +364,13 @@ export function newRound(type: string, stats: DrillStats | undefined, level: num
 export function nextInRound(
   round: Round, pool: Pool, rating: number, busy: Set<string>, drills = loadDrills(), random = Math.random
 ): DrillPuzzle | null {
-  const waiting = round.again.find((a) => a.from <= round.turn) ?? (round.first.length >= round.size ? round.again[0] : undefined);
-  if (waiting) return pool.get(waiting.id) ?? null;
   if (round.first.length >= round.size) return null;
   const carried = round.carry.find((id) => !round.first.some((f) => f.id === id) && !round.skipped.includes(id));
   if (carried) return pool.get(carried) ?? null;
+  if (round.onlyMissed) return null;
 
-  const out = new Set([...round.first.map((f) => f.id), ...round.skipped, ...busy]);
+  const missed = drillStats(drills).get(round.type)?.missed ?? [];
+  const out = new Set([...round.first.map((f) => f.id), ...round.skipped, ...missed.map((m) => m.id), ...busy]);
   const lastAt = new Map(drills.log.map((e) => [e[2], e[0]]));
   const free = [...pool.values()].filter((p) => !out.has(p.id));
   const within = ([from, to]: readonly [number, number]) => (p: DrillPuzzle) => p.rating >= rating + from && p.rating <= rating + to;
@@ -359,13 +385,7 @@ export function nextInRound(
   const again = free.filter(within(GOOD_FIT)).sort((a, b) => lastAt.get(a.id)! - lastAt.get(b.id)!);
   if (again.length > 0) return any(again.slice(0, Math.ceil(again.length / 4)));
   const nearest = (fresh.length > 0 ? fresh : free).sort((a, b) => Math.abs(a.rating - rating) - Math.abs(b.rating - rating)).slice(0, 5);
-  if (nearest.length > 0) return any(nearest);
-  return round.again.length > 0 ? pool.get(round.again[0].id) ?? null : null;
-}
-
-/** Will a miss now bring this puzzle back in the same round? */
-export function comesBack(round: Round, id: string): boolean {
-  return (round.again.find((a) => a.id === id)?.tries ?? 0) + 1 < MAX_TRIES;
+  return nearest.length > 0 ? any(nearest) : null;
 }
 
 /** Puzzles that fit the rating, to warn when a type has only a few. */
@@ -374,16 +394,10 @@ export function fitting(pool: Pool, rating: number): number {
 }
 
 export function afterResult(round: Round, id: string, clean: boolean, ms: number): Round {
-  const turn = round.turn + 1;
-  const before = round.again.find((a) => a.id === id);
-  const tries = (before?.tries ?? 0) + 1;
-  const again = round.again.filter((a) => a.id !== id);
-  if (!clean && tries < MAX_TRIES) again.push({ id, from: turn + REPEAT_AFTER, tries });
-  const earlier = round.carry.includes(id);
-  const first = round.first.some((f) => f.id === id) ? round.first : [...round.first, { id, clean, ms, ...(earlier && { earlier }) }];
-  return { ...round, turn, again, first };
+  if (round.first.some((f) => f.id === id)) return round;
+  return { ...round, first: [...round.first, { id, clean, ms, ...(round.carry.includes(id) && { earlier: true }) }] };
 }
 
 export function afterSkip(round: Round, id: string): Round {
-  return { ...round, skipped: [...round.skipped, id], again: round.again.filter((a) => a.id !== id) };
+  return { ...round, skipped: [...round.skipped, id] };
 }
