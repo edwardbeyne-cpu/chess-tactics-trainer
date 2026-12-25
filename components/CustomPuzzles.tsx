@@ -1003,7 +1003,9 @@ function CustomQueueTraining({ onBack }: { onBack: () => void }) {
   const sessionSeenIdsRef = useRef<Set<string>>(new Set());
   const dailyGoal = getDailyTargetSettings().dailyGoal;
 
-  const chooseNextPuzzle = useCallback((progress: CustomMasteryProgress, seenIds: Set<string>, forceKeepGoing = keepGoing) => {
+  // Takes `pastGoal` from the caller: reading `keepGoing` here would run the
+  // loading effect below again, which takes the puzzle off the board.
+  const chooseNextPuzzle = useCallback((progress: CustomMasteryProgress, seenIds: Set<string>, pastGoal: boolean) => {
     const synced = syncDailySession(progress);
     const set = synced.currentSet;
     if (!set || set.puzzles.length === 0) {
@@ -1015,7 +1017,7 @@ function CustomQueueTraining({ onBack }: { onBack: () => void }) {
       return { progress: synced, nextId: null, phase: 'all_mastered' as const };
     }
 
-    if (!forceKeepGoing && synced.dailySessionCompleted >= dailyGoal) {
+    if (!pastGoal && synced.dailySessionCompleted >= dailyGoal) {
       return { progress: synced, nextId: null, phase: 'session_complete' as const };
     }
 
@@ -1027,7 +1029,7 @@ function CustomQueueTraining({ onBack }: { onBack: () => void }) {
     const next = set.puzzles[idx];
     seenIds.add(next.id);
     return { progress: synced, nextId: next.id, phase: 'active' as const };
-  }, [dailyGoal, keepGoing]);
+  }, [dailyGoal]);
 
   useEffect(() => {
     try {
