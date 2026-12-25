@@ -12,7 +12,8 @@ const MOMENTS_HEARTBEAT_KEY = "ctt_moments_heartbeat";
 const STALE_MS = 15_000;
 
 const tab = Math.random().toString(36).slice(2, 10);
-const fresh = (time: number) => Date.now() - time < STALE_MS;
+/** In both directions: a time from before the clock was set back is no sign of life. */
+const fresh = (time: number) => Math.abs(Date.now() - time) < STALE_MS;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function get(key: string): string {

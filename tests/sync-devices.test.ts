@@ -1116,6 +1116,35 @@ describe("moments from My Games", () => {
     expect(Math.max(...laptop.moments.map((a) => a[0]))).toBeLessThan(Date.now() + MINUTE);
   });
 
+  it("from a clock that was days ahead come before what was done after it was put right", async () => {
+    const laptop = await new Device().build();
+    await laptop.share();
+    await withClock(72 * HOUR, () => { laptop.redo("live/1:10"); laptop.redo("live/2:20"); });
+    laptop.redo("live/1:10", false);
+    pass(60);
+    expect(await laptop.sync()).toBe("ok");
+    const phone = new Device();
+    await phone.join(laptop);
+    expect(phone.moments.map((a) => [a[1], a[2]])).toEqual([["live/1:10", 1], ["live/2:20", 1], ["live/1:10", 0]]);
+    expect(standings(laptop.moments)).toEqual(standings(phone.moments));
+  });
+
+  it("are not lost when the clock jumps back between saving and sending", async () => {
+    const laptop = await new Device().build();
+    laptop.redo("live/1:10");
+    laptop.drill("pin", 1);
+    await laptop.share();
+    laptop.redo("live/2:20");
+    laptop.drill("fork", 1);
+    await withClock(-48 * HOUR, () => laptop.on(() => laptop.engine.sync(false))); // the timer does not pull, so the clock is not checked
+    expect([laptop.moments.length, laptop.drills.length]).toEqual([2, 2]);
+    expect(await laptop.sync()).toBe("ok");
+    const phone = new Device();
+    await phone.join(laptop);
+    expect([phone.moments, phone.drills]).toEqual([laptop.moments, laptop.drills]);
+    expect(phone.moments).toHaveLength(2);
+  });
+
   it("with a damaged entry do not stop the rest", async () => {
     const laptop = await new Device().build();
     laptop.redo("live/1:10");

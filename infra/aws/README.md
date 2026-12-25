@@ -111,6 +111,14 @@ again. Or run `rollback`: after a broken deploy it puts the last good version ba
 
 Settings that are not given keep their value, so `DOMAIN_STAGE` is only needed when it changes.
 A rollback covers the site files. The sync code and the data in the table are left alone.
+
+The sync code only ever goes forward. When a version brings a new kind of synced data, put it on
+AWS first and the site on Vercel after that. If something is wrong, go back with `rollback` here
+or with the previous deployment on Vercel: older sites work with newer sync code. Don't run
+`deploy` from an older checkout. It also puts the older sync code back, which refuses data it
+doesn't know, and then linked devices stop sending until the newer code is there again.
+(`SYNC_ENTRY=keep` leaves the sync code alone.)
+
 To undo a bad change to the data, restore the table to a point in time (up to 35 days back)
 as a new table, in the DynamoDB console.
 

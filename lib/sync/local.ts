@@ -159,10 +159,15 @@ export function fixFutureDates(serverNow: number): void {
   try {
     if (changed) localStorage.setItem(LEVEL_KEY, JSON.stringify(level));
     for (const name of LOG_NAMES) {
-      const log = LOGS[name].load();
+      const log: Array<Logs[LogName]> = LOGS[name].load();
       if (!log.some((e) => e[0] > limit)) continue;
-      // One after the other, because their order counts.
-      saveLog(name, log.map((e, i) => (e[0] > limit ? [now + i, ...e.slice(1)] as typeof e : e)));
+      // Their order counts: one after the other, and before anything done since the clock was put right.
+      let next = Infinity;
+      for (let i = log.length - 1; i >= 0; i--) {
+        if (log[i][0] > limit) log[i] = [Math.min(now + i, next - 1), ...log[i].slice(1)] as Logs[LogName];
+        next = log[i][0];
+      }
+      saveLog(name, log);
     }
     if (analysis && Date.parse(analysis.analyzedAt) > limit) {
       localStorage.setItem(ANALYSIS_KEY, JSON.stringify({ ...analysis, analyzedAt: new Date(now).toISOString() }));
@@ -278,7 +283,12 @@ export function writeLocal(doc: SyncDoc, device: string): boolean {
       if (setting) setIfChanged(key, setting.value);
     }
     writeState({ settings: doc.settings });
-    for (const name of LOG_NAMES) if (doc[name].length > 0) saveLog(name, doc[name]);
+    for (const name of LOG_NAMES) {
+      if (doc[name].length === 0) continue;
+      // Left out by readLog() for now, because the clock jumped back. fixFutureDates() gives them their place.
+      const early = LOGS[name].load().filter((e) => e[0] > Date.now() + DAY_MS);
+      saveLog(name, mergeLogs<Logs[LogName]>(doc[name], early));
+    }
     if (doc.level) setIfChanged(LEVEL_KEY, JSON.stringify({ ...readJson<object>(LEVEL_KEY), updatedAt: undefined, ...doc.level }));
   } catch {
     return false;

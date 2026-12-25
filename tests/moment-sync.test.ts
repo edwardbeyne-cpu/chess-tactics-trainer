@@ -155,4 +155,13 @@ describe("one scan at a time", () => {
     await run;
     expect(states).toEqual(["elsewhere", "fetching", "checking", "done"]);
   });
+
+  it("is not kept waiting by a sign of life from before the clock was put right", async () => {
+    const { checkIsRunning } = await import("@/lib/scan-turn");
+    storage.setItem("ctt_moments_heartbeat", `othertab,${Date.now() + 5 * 3_600_000},1`);
+    storage.setItem("ctt_analysis_heartbeat", String(Date.now() + 5 * 3_600_000));
+    expect(checkIsRunning()).toBe(false);
+    await sync.startSync("tester");
+    expect(states).toEqual(["fetching", "checking", "done"]);
+  });
 });
