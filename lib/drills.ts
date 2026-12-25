@@ -159,6 +159,8 @@ export interface MissedDrill {
   id: string;
   rating: number;
   misses: number;
+  /** The last try. */
+  lastAt: number;
   /** When it can be tried again. */
   dueAt: number;
 }
@@ -218,7 +220,7 @@ export function drillStats(drills: DrillLog, now = Date.now(), studied = studied
     s.recent = { tried: recent.length, clean: times.length, medianMs: times.length ? times[Math.floor(times.length / 2)] : null };
     for (const [id, m] of missed) {
       if (m.since === null) s.gotBack++;
-      else s.missed.push({ id, rating: m.rating, misses: m.misses, dueAt: dayStart(MISSED_WAIT_DAYS, Math.max(m.since, studied.get(id) ?? 0)) });
+      else s.missed.push({ id, rating: m.rating, misses: m.misses, lastAt: m.since, dueAt: dayStart(MISSED_WAIT_DAYS, Math.max(m.since, studied.get(id) ?? 0)) });
     }
     s.missed.sort((a, b) => a.dueAt - b.dueAt || b.misses - a.misses);
   }

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { installBrowser, type FakeStorage } from "./browser-stub";
-import { rememberStudied } from "@/lib/study-log";
+import { rememberStudied, studyOrder } from "@/lib/study-log";
 import { drilledIds, loadDrills, recordDrill } from "@/lib/drill-log";
 import {
   DRILL_TYPES, ROUND_SIZE, afterResult, afterSkip, drillStats, findings, loadTags, newRound, nextInRound, readyMissed, recommend, toPool, toSolve, type Pool, type Round, type Tags,
@@ -22,6 +22,8 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date(2026, 11, 25, 9, 0));
   storage = installBrowser();
+  let x = 20_261_225; // which puzzles come up is random: the same ones every time here
+  vi.spyOn(Math, "random").mockImplementation(() => (x = (x * 48271) % 2147483647) / 2147483647);
 });
 
 const stats = (type: string) => drillStats(loadDrills()).get(type)!;
@@ -171,6 +173,17 @@ describe("missed drill puzzles", () => {
     expect(list()).toEqual([["x", 1, 30]]);
     day(29); rememberStudied("x");
     expect([list(), readyMissed(stats("fork"))]).toEqual([[["x", 1, 32 - 31]], []]);
+  });
+
+  it("are studied in an order that goes on where the last study session stopped", () => {
+    entry(false, "a"); entry(false, "b"); entry(false, "c");
+    day(28); entry(false, "b");
+    const order = () => studyOrder(stats("fork").missed).map((m) => m.id);
+    expect(order()).toEqual(["b", "c", "a"]); // the most missed first, then the latest
+    day(28, 10); rememberStudied("b"); day(28, 11); rememberStudied("c");
+    expect(order()).toEqual(["a", "b", "c"]);
+    day(31, 12); entry(false, "c"); // missed again since
+    expect(order()).toEqual(["c", "a", "b"]);
   });
 
   it("are listed soonest first, then the most missed", () => {

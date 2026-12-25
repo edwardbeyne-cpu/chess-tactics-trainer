@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TacticBoard } from "@/components/TacticBoard";
 import Explain from "@/components/Explain";
-import MissedCard, { inDays, times } from "@/components/MissedCard";
+import MissedCard, { inDays, MissedResult, times } from "@/components/MissedCard";
 import StockfishAnalysis from "@/components/StockfishAnalysis";
 import StudyMissed, { type StudyItem } from "@/components/StudyMissed";
 import { seconds, Stopwatch } from "@/components/Stopwatch";
@@ -14,11 +14,11 @@ import { getUsername } from "@/lib/profile";
 import { isLinked, isUpToDate, sync, useSyncStatus } from "@/lib/sync/client";
 import { hasSafetyCopies } from "@/lib/sync/local";
 import { putBack } from "@/lib/sync/merge";
-import { rememberTried, triedMoves } from "@/lib/study-log";
+import { rememberStudied, rememberTried, studyOrder, triedMoves } from "@/lib/study-log";
 import {
   BLOCK_SIZE, MISSED_WAIT_DAYS, REVIEW_DAYS,
   activeSet, addOwnGamePuzzles, blockCount, blockOf, blockPuzzles, daysUntil, defaultSet, deleteSet, difficultyAdvice, dueReviews, ensureActiveSets,
-  generateSet, gotBackCount, importOwnPuzzles, isDue, isLearned, keepDifficulty, levelOffer, loadStore, markStudied, matchLevel, missCount, missedPuzzles,
+  generateSet, gotBackCount, importOwnPuzzles, inMissed, isDue, isLearned, keepDifficulty, levelOffer, loadStore, markStudied, matchLevel, missCount, missedPuzzles,
   nextMissed, nextUp, practiceLeft, puzzleStatus, recordAttempt,
   savingWorks, setMasteryRule, setName, setRule, setsOfKind, shiftDifficulty, skipPuzzle, solvedToday, summarize, timeLimitRestartsReviews,
   unlockedBlocks,
@@ -169,15 +169,20 @@ const puzzleLabel = (store: WoodpeckerStore, shown: WoodpeckerSet, { setId, inde
 };
 
 /** Tells the player what the attempt did and what happens to the puzzle now. */
-function describe(o: AttemptOutcome, r: { correct: boolean; usedHint: boolean; isRetry: boolean; ms: number }): { good: boolean; text: string } {
+function describe(
+  o: AttemptOutcome, r: { correct: boolean; usedHint: boolean; isRetry: boolean; ms: number; /** without a move of the player */ how?: "time" | "looked up" }
+): { good: boolean; text: string } {
   const again = inDays(o.nextReviewDays ?? MISSED_WAIT_DAYS);
   if (r.isRetry || o.early) {
     // Right after it went wrong, or before its wait is over: practice.
     if (r.usedHint) return { good: false, text: `Solved with a hint. Try it for real ${again}.` };
-    return { good: r.correct, text: r.correct ? `That's it. It counts once you solve it ${again}.` : r.isRetry ? "Not that one either." : `Not that one. Try it for real ${again}.` };
+    if (r.correct) return { good: true, text: `That's it. It counts once you solve it ${again}.` };
+    if (r.isRetry && !r.how) return { good: false, text: "Not that one either." };
+    return { good: false, text: `${r.how === "time" ? "Time's up." : r.how ? "Studied." : "Not that one."} Try it for real ${again}.` };
   }
   if (!r.correct) {
-    const what = r.usedHint ? "Solved with a hint, so it counts as missed." : o.misses > 1 ? `Missed ${times(o.misses)} now.` : "Missed.";
+    const what = r.usedHint ? "Solved with a hint, so it counts as missed."
+      : r.how ? `${r.how === "time" ? "Time's up" : "You looked it up"}, so it counts as missed.` : o.misses > 1 ? `Missed ${times(o.misses)} now.` : "Missed.";
     return { good: false, text: `${what} Try it again ${again}.` };
   }
   const t = seconds(r.ms);
@@ -259,12 +264,15 @@ export default function WoodpeckerTrainer() {
     // Another tab or a linked device saved progress: show it here too.
     const onStorage = (e: StorageEvent) => { if (e.key === "ctt_woodpecker" && e.newValue) refreshRef.current(); };
     window.addEventListener("storage", onStorage);
+    const onFocus = () => refreshRef.current(); // a new day may have started
+    window.addEventListener("focus", onFocus);
     const stopSync = sync.onApplied(() => refreshRef.current());
     return () => {
       cancelled = true;
       unsubscribe();
       stopSync();
       window.removeEventListener("storage", onStorage);
+      window.removeEventListener("focus", onFocus);
       if (advanceTimer.current) clearTimeout(advanceTimer.current);
     };
   }, []);
@@ -364,16 +372,19 @@ export default function WoodpeckerTrainer() {
     if (!set) return;
     const s = latest();
     const tried = triedMoves();
-    const items = missedPuzzles(s, set.kind).filter((m) => daysUntil(m.dueAt) > 0 && only(m)).reverse().map((m) => {
+    setStore(s); // a page left open overnight: some may be ready by now
+    const waiting = missedPuzzles(s, set.kind).filter((m) => daysUntil(m.dueAt) > 0 && only(m)).map((m) => {
       const p = s.sets.find((x) => x.id === m.setId)!.puzzles[m.index];
-      const { id, fen, solution, rating, theme } = p;
+      return { ...m, p, id: p.id, lastAt: p.lastAttemptAt };
+    });
+    const items = studyOrder(waiting).map((m) => {
+      const { id, fen, solution, rating, theme } = m.p;
       return { key: `${m.setId}|${id}`, label: puzzleLabel(s, set, m), fen, solution, rating, theme, misses: m.misses, tried: tried.get(id) };
     });
     if (items.length === 0) return;
     if (advanceTimer.current) clearTimeout(advanceTimer.current);
     endMissedRun();
     solvingRef.current = false;
-    setStore(s);
     setCurrent(null);
     setScreen("start");
     setToStudy(items);
@@ -384,13 +395,13 @@ export default function WoodpeckerTrainer() {
     const [setId, id] = item.key.split("|");
     const s = latest();
     const index = s.sets.find((x) => x.id === setId)?.puzzles.findIndex((p) => p.id === id) ?? -1;
-    if (index >= 0) markStudied(s, [{ setId, index }]);
+    if (index >= 0) { markStudied(s, [{ setId, index }]); rememberStudied(id); }
     setStore(s);
   }, [latest]);
 
   const stopStudy = useCallback((n: number) => {
     setToStudy(null);
-    setMissedResult(`You studied ${n === 1 ? "one puzzle" : `${n} puzzles`}. Try ${n === 1 ? "it" : "them"} for real ${inDays(MISSED_WAIT_DAYS)}.`);
+    if (n > 0) setMissedResult(`You studied ${n === 1 ? "one puzzle" : `${n} puzzles`}. Try ${n === 1 ? "it" : "them"} for real ${inDays(MISSED_WAIT_DAYS)}.`);
     window.scrollTo({ top: 0 });
   }, []);
 
@@ -430,7 +441,7 @@ export default function WoodpeckerTrainer() {
   const solving = screen === "training" && puzzle !== null && stoppedAt === null;
   useEffect(() => (solving ? sync.hold() : undefined), [solving]);
 
-  const handleResult = useCallback((correct: boolean, opts?: { usedHint?: boolean; played?: string[] }) => {
+  const handleResult = useCallback((correct: boolean, opts?: { usedHint?: boolean; played?: string[]; lookedUp?: boolean }) => {
     if (!current || !puzzle || !puzzleSet) return;
     const ms = Date.now() - startedAt;
     const usedHint = !!opts?.usedHint;
@@ -450,7 +461,8 @@ export default function WoodpeckerTrainer() {
     setStore(s);
     if (index !== current.index) setCurrent({ ...current, index });
     if (!outcome) return;
-    setMessage(describe(outcome, { correct, usedHint, isRetry, ms }));
+    const how = correct || opts?.played ? undefined : opts?.lookedUp ? "looked up" : "time";
+    setMessage(describe(outcome, { correct, usedHint, isRetry, ms, how }));
     if (missedRun.current && !isRetry) {
       missedRun.current.tried++;
       if (outcome.gotBack) missedRun.current.back++;
@@ -489,7 +501,7 @@ export default function WoodpeckerTrainer() {
 
   const study = useCallback(() => {
     // The panel shows the answer, so an open attempt counts as a miss.
-    if (!scoredRef.current) handleResult(false);
+    if (!scoredRef.current) handleResult(false, { lookedUp: true });
     if (advanceTimer.current) clearTimeout(advanceTimer.current);
     setStudying(true);
   }, [handleResult]);
@@ -627,7 +639,6 @@ export default function WoodpeckerTrainer() {
   const due = dueReviews(store, set.kind).length;
   const missed = missedPuzzles(store, set.kind);
   const missedDue = missed.filter((m) => daysUntil(m.dueAt) === 0).length;
-  const toStudyNow = missed.filter((m) => inDoneBlock(m) && daysUntil(m.dueAt) > 0).length;
   const rule = setRule(set);
   const sum = summarize(set);
   const openBlock = unlockedBlocks(set) - 1;
@@ -636,7 +647,10 @@ export default function WoodpeckerTrainer() {
   const doneSum = summarize(set, blockPuzzles(set, blockDone - 1));
   const notMastered = doneSum.total - doneSum.mastered; // in a block that is done, those are on the Missed list
   const inDoneBlock = (m: PuzzleRef) => m.setId === set.id && blockOf(m.index) === blockDone - 1;
+  const toStudyNow = missed.filter((m) => inDoneBlock(m) && daysUntil(m.dueAt) > 0).length;
   const upNext = nextUp(store, set);
+  // A missed puzzle that was opened from the grid before its wait is over.
+  const waitsFor = puzzle && inMissed(puzzle) && puzzle.dueAt != null ? daysUntil(puzzle.dueAt) : 0;
   const isReview = current?.mode === "review" && puzzle !== null;
   const untimed = (puzzleSet ? setRule(puzzleSet) : rule) === "anySolve";
   const left = practiceLeft(set);
@@ -681,6 +695,8 @@ export default function WoodpeckerTrainer() {
         </div>
       )}
 
+      {!training && <MissedResult text={missedResult} />}
+
       {/* ── Before starting: the set may be too easy ── */}
       {offer && (
         <div style={{ ...CARD, borderColor: "#fbbf24" }}>
@@ -702,11 +718,13 @@ export default function WoodpeckerTrainer() {
       {!training && !milestone && (
         <div style={{ ...CARD, padding: "1.4rem 1.3rem" }}>
           <h1 style={{ color: "#e2e8f0", fontSize: "1.45rem", fontWeight: 800, margin: "0 0 0.35rem", lineHeight: 1.25 }}>
-            {due > 0 ? `${plural(due, "review")} due` : upNext ? `${setName(set)}, block ${openBlock + 1}` : "Nothing due right now"}
+            {due > 0 && missedDue === due ? `${plural(due, "missed puzzle")} ready to try again` : due > 0 ? `${plural(due, "review")} due` : upNext ? `${setName(set)}, block ${openBlock + 1}` : "Nothing due right now"}
           </h1>
           <p style={{ color: "#94a3b8", margin: "0 0 1rem", lineHeight: 1.55 }}>
             {due > 0 && upNext
-              ? `Puzzles you mastered, back to check they stuck.${missedDue > 0 ? ` You missed ${missedDue === due ? (due === 1 ? "it" : "all of them") : missedDue} before.` : ""}${left > 0 ? ` Then ${plural(left, "puzzle")} left to master.` : ""}`
+              ? `${missedDue === due ? `You left ${due === 1 ? "it" : "them"} alone for ${MISSED_WAIT_DAYS} days. Now a solve counts.`
+                : missedDue > 0 ? `${due - missedDue} you mastered, back to check they stuck, and ${missedDue} from your Missed list.`
+                : "Puzzles you mastered, back to check they stuck."}${left > 0 ? ` Then ${plural(left, "puzzle")} left to master.` : ""}`
               : upNext
               ? `${plural(left, "puzzle")} left to master. ${rule === "under10s" ? "Solve each one in under 10 seconds." : "Take as long as you need."}`
               : "Everything here is mastered or waiting for its next review."}
@@ -714,7 +732,7 @@ export default function WoodpeckerTrainer() {
           {upNext && (
             <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem", alignItems: "center" }}>
               <button style={PRIMARY} onClick={() => { setSessionSolved(0); begin(upNext); }}>
-                {due > 0 ? "Start reviews" : openSum.fresh === openSum.total ? "Start training" : "Continue training"}
+                {due > 0 && missedDue === due ? "Try them now" : due > 0 ? "Start reviews" : openSum.fresh === openSum.total ? "Start training" : "Continue training"}
               </button>
               {missedDue > 0 && missedDue < due && (
                 <button style={{ ...QUIET, padding: "0.8rem 1.1rem", fontSize: "0.92rem" }} onClick={tryMissed}>
@@ -778,6 +796,7 @@ export default function WoodpeckerTrainer() {
               <div aria-live="polite" style={{ fontSize: "0.86rem", fontWeight: message ? 600 : 400, lineHeight: 1.4, color: message ? (message.good ? "#4ade80" : "#fca5a5") : "#94a3b8" }}>
                 {message?.text ?? (isReview
                   ? `Check ${(puzzle.reviewStage ?? 0) + 1} of ${REVIEW_DAYS.length}${missCount(puzzle) > 0 ? ` · missed ${times(missCount(puzzle))} before` : ""}`
+                  : waitsFor > 0 ? `Ready ${inDays(waitsFor)}. Trying it now starts the ${MISSED_WAIT_DAYS} days over.`
                   : `${boardSum.mastered} of ${boardSum.total} mastered`)}
               </div>
             </div>
@@ -899,7 +918,6 @@ export default function WoodpeckerTrainer() {
         items={missed.map((m) => ({ key: `${m.setId}_${m.index}`, label: puzzleLabel(store, set, m), misses: m.misses, dueAt: m.dueAt }))}
         back={gotBackCount(store, set.kind)}
         how={rule === "under10s" ? "solve it in under 10 seconds" : "solve it without help"}
-        result={missedResult}
         onTry={tryMissed}
         onStudy={() => startStudy()}
       />

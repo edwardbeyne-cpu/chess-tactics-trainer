@@ -76,16 +76,17 @@ export default function Explain({ fen, solution, tried, theme, onTry, onStudy }:
       </div>
       <div style={{ width: isDesktop ? "220px" : "100%", padding: isDesktop ? 0 : "0 0.9rem", display: "flex", flexDirection: "column", gap: "0.8rem", boxSizing: "border-box" }}>
         {at.wrong && next && (
-          <div>
+          // Room for the engine's part from the start, or the buttons below would move under the cursor.
+          <div style={{ minHeight: why === false ? 0 : isDesktop ? "13.5rem" : "10rem" }}>
             <div style={{ color: "#fca5a5", fontWeight: 800, fontSize: "1.05rem" }}>You played {inWords(at.fen, [at.wrong])}</div>
             {why && <div style={{ color: "#e2e8f0", fontWeight: 700 }}>Win chance {why.before}% to {why.after}%</div>}
             {why && why.what && <div style={{ color: "#94a3b8", fontSize: "0.9rem", lineHeight: 1.5, marginTop: "0.2rem" }}>{why.what}</div>}
-          </div>
-        )}
-        {at.wrong && next && why !== false && (why === null || why.reply.length > 0) && (
-          <div>
-            <div style={NOTE}>How it goes on</div>
-            <div style={{ ...MOVES, color: why ? "#fca5a5" : "#94a3b8" }}>{why ? inWords(next, why.reply) : "Checking…"}</div>
+            {why !== false && (why === null || why.reply.length > 0) && (
+              <div style={{ marginTop: "0.8rem" }}>
+                <div style={NOTE}>How it goes on</div>
+                <div style={{ ...MOVES, color: why ? "#fca5a5" : "#94a3b8" }}>{why ? inWords(next, why.reply) : "Checking…"}</div>
+              </div>
+            )}
           </div>
         )}
         <div>

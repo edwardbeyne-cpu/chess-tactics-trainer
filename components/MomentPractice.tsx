@@ -126,7 +126,7 @@ export function MomentPractice({ items, title, study = false, onAgain, onExit }:
       )}
       {item && check ? (
         <Playing
-          key={served} item={item} session={session} title={title} check={check} onResult={record}
+          key={served} item={item} session={session} title={title} inStudy={study} check={check} onResult={record}
           onNext={() => serve(session)}
         />
       ) : item ? null : <Finished session={session} study={study} onAgain={onAgain} onExit={onExit} />}
@@ -158,12 +158,14 @@ function Finished({ session, study, onAgain, onExit }: { session: Session; study
 type Step = "punish" | "move" | "answer";
 
 /** A new copy of this is mounted for every moment served. */
-function Playing({ item, session, title, check, onResult, onNext }: {
-  item: Item; session: Session; title: string; check: MoveCheck;
+function Playing({ item, session, title, inStudy, check, onResult, onNext }: {
+  item: Item; session: Session; title: string; inStudy: boolean; check: MoveCheck;
   onResult: (id: string, clean: boolean, ms: number) => string; onNext: () => void;
 }) {
   const m = item.moment;
   const [number] = useState(() => session.first.length + 1);
+  // Opened from its game before the wait is over. In study mode that is the point.
+  const [waitsFor] = useState(() => { const s = standings(loadAttempts()).get(item.id); return s?.missed && !inStudy ? daysUntil(s.dueAt!) : 0; });
   const [afterMove] = useState(() => after(m.fen, m.played));
   const [step, setStep] = useState<Step>(m.punish && afterMove ? "punish" : "move");
   const [startedAt, setStartedAt] = useState(() => Date.now());
@@ -288,7 +290,7 @@ function Playing({ item, session, title, check, onResult, onNext }: {
               fontSize: "0.86rem", fontWeight: message ? 600 : 400, lineHeight: 1.4,
               color: message?.tone === "good" ? "#4ade80" : message?.tone === "bad" ? "#fca5a5" : "#94a3b8",
             }}>
-              {message?.text ?? `Against ${item.game.opponent}, ${className(item.game.timeClass).toLowerCase()}, ${gameDate(item.game)}`}
+              {message?.text ?? (waitsFor > 0 ? `Ready ${inDays(waitsFor)}. Trying it now starts the ${MISSED_WAIT_DAYS} days over.` : `Against ${item.game.opponent}, ${className(item.game.timeClass).toLowerCase()}, ${gameDate(item.game)}`)}
             </div>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "0.7rem", flexShrink: 0 }}>

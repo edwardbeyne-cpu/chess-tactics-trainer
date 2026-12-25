@@ -23,15 +23,13 @@ const QUIET: React.CSSProperties = {
 export const inDays = (n: number) => (n <= 0 ? "today" : n === 1 ? "tomorrow" : `in ${n} days`);
 export const times = (n: number) => (n === 1 ? "once" : n === 2 ? "twice" : `${n} times`);
 
-export default function MissedCard({ items, back, how, result, onTry, onStudy }: {
+export default function MissedCard({ items, back, how, onTry, onStudy }: {
   /** Soonest first. */
   items: MissedItem[];
   /** How many were missed once and solved after the wait. */
   back: number;
   /** What it takes to get one back: "solve it in under 10 seconds". */
   how: string;
-  /** How the last run went. */
-  result?: string | null;
   onTry: () => void;
   onStudy: () => void;
 }) {
@@ -52,7 +50,6 @@ export default function MissedCard({ items, back, how, result, onTry, onStudy }:
           ? "You got back every puzzle you ever missed here."
           : `Study these as much as you like. Once you have left one alone for ${MISSED_WAIT_DAYS} days, ${how} to get it back.`}
       </p>
-      {result && <p role="status" style={{ color: "#93c5fd", fontSize: "0.9rem", margin: "0.6rem 0 0" }}>{result}</p>}
       {items.length > 0 && (
         <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem", marginTop: "0.8rem" }}>
           {ready > 0 && <button style={PRIMARY} onClick={onTry}>Try the {ready} that {ready === 1 ? "is" : "are"} ready</button>}
@@ -78,5 +75,14 @@ export default function MissedCard({ items, back, how, result, onTry, onStudy }:
         </div>
       ))}
     </section>
+  );
+}
+
+/** How a run through the list went. At the top of the page, where it is seen on a phone too. */
+export function MissedResult({ text }: { text: string | null }) {
+  return text && (
+    <div role="status" style={{ backgroundColor: "#0d1a2b", border: "1px solid #1e3a5c", borderRadius: "10px", padding: "0.75rem 1rem", color: "#bfdbfe", fontSize: "0.95rem", fontWeight: 600, lineHeight: 1.45 }}>
+      {text}
+    </div>
   );
 }

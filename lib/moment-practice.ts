@@ -30,6 +30,8 @@ export interface Standing {
   misses: number;
   /** Missed, and not solved after the wait since. */
   missed: boolean;
+  /** The last try before the wait was over, which is practice. null when there was none since the miss. */
+  practicedAt: number | null;
   /** When it is back. null once mastered. */
   dueAt: number | null;
   lastAt: number;
@@ -44,12 +46,13 @@ function dayAfter(at: number, days: number): number {
 export function standings(log: Attempt[]): Map<string, Standing> {
   const out = new Map<string, Standing>();
   for (const [at, id, clean] of [...log].sort((a, b) => a[0] - b[0])) {
-    const s = out.get(id) ?? { stage: -1, misses: 0, missed: false, dueAt: at, lastAt: at };
+    const s = out.get(id) ?? { stage: -1, misses: 0, missed: false, practicedAt: null, dueAt: at, lastAt: at };
     out.set(id, s);
     const early = s.missed && at < s.dueAt!;
     s.lastAt = at;
     if (early || !clean) {
       if (!early) { s.missed = true; s.misses++; }
+      s.practicedAt = early ? at : null;
       s.stage = REVIEW_DAYS.indexOf(MISSED_WAIT_DAYS);
       s.dueAt = dayAfter(at, MISSED_WAIT_DAYS);
       continue;
@@ -58,6 +61,7 @@ export function standings(log: Attempt[]): Map<string, Standing> {
     if (s.dueAt === null || at < s.dueAt) continue;
     s.stage++;
     s.missed = false;
+    s.practicedAt = null;
     s.dueAt = s.stage < REVIEW_DAYS.length ? dayAfter(at, REVIEW_DAYS[s.stage]) : null;
   }
   return out;

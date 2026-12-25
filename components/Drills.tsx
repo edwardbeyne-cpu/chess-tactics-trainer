@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { TacticBoard } from "@/components/TacticBoard";
 import Explain from "@/components/Explain";
-import MissedCard, { inDays, type MissedItem } from "@/components/MissedCard";
+import MissedCard, { inDays, MissedResult, type MissedItem } from "@/components/MissedCard";
 import StockfishAnalysis from "@/components/StockfishAnalysis";
 import StudyMissed, { type StudyItem } from "@/components/StudyMissed";
 import { seconds, Stopwatch } from "@/components/Stopwatch";
@@ -18,7 +18,7 @@ import {
 } from "@/lib/drills";
 import { getUsername } from "@/lib/profile";
 import { sync } from "@/lib/sync/client";
-import { rememberStudied, rememberTried, triedMoves } from "@/lib/study-log";
+import { rememberStudied, rememberTried, studyOrder, triedMoves } from "@/lib/study-log";
 import { daysUntil, loadStore, MISSED_WAIT_DAYS, playerLevel, type WoodpeckerStore } from "@/lib/woodpecker";
 
 const CARD: React.CSSProperties = {
@@ -277,17 +277,18 @@ function Drill({ type, data, onChange }: { type: DrillType; data: Data; onChange
     const tried = triedMoves();
     const now = drillStats(loadDrills()).get(type.id);
     setResult(null);
-    setStudy((now?.missed ?? []).filter((m) => daysUntil(m.dueAt) > 0).reverse().flatMap((m) => {
+    onChange(); // a page left open overnight: some may be ready by now
+    setStudy(studyOrder((now?.missed ?? []).filter((m) => daysUntil(m.dueAt) > 0)).flatMap((m) => {
       const p = pool?.get(m.id);
       const board = p && toSolve(p);
       return board ? [{ key: m.id, label: `Rated ${m.rating}`, ...board, rating: m.rating, theme: type.id, misses: m.misses, tried: tried.get(m.id) }] : [];
     }));
     window.scrollTo({ top: 0 });
-  }, [pool, type.id]);
+  }, [pool, type.id, onChange]);
   const seen = useCallback((item: StudyItem) => rememberStudied(item.key), []);
   const stopStudy = useCallback((n: number) => {
     setStudy(null);
-    setResult(`You studied ${n === 1 ? "one puzzle" : `${n} puzzles`}. Try ${n === 1 ? "it" : "them"} for real ${inDays(MISSED_WAIT_DAYS)}.`);
+    if (n > 0) setResult(`You studied ${n === 1 ? "one puzzle" : `${n} puzzles`}. Try ${n === 1 ? "it" : "them"} for real ${inDays(MISSED_WAIT_DAYS)}.`);
     onChange();
     window.scrollTo({ top: 0 });
   }, [onChange]);
@@ -305,6 +306,7 @@ function Drill({ type, data, onChange }: { type: DrillType; data: Data; onChange
   return (
     <div style={{ maxWidth: "1100px", margin: "0 auto", display: "flex", flexDirection: "column", gap: "0.9rem" }}>
       <Link href="/app/drills" style={{ color: "#93c5fd", fontSize: "0.9rem", textDecoration: "none", alignSelf: "flex-start" }}>← All drills</Link>
+      {!playing && <MissedResult text={result} />}
       {saveFailed && (
         <div role="alert" style={{ backgroundColor: "#2a1215", border: "1px solid #ef4444", borderRadius: "10px", padding: "0.8rem 1rem", color: "#fecaca", fontSize: "0.92rem", lineHeight: 1.5 }}>
           This drill isn&apos;t being saved: this browser&apos;s storage is full or blocked. You can go on, but the results won&apos;t count.
@@ -315,7 +317,7 @@ function Drill({ type, data, onChange }: { type: DrillType; data: Data; onChange
         : puzzle ? <Playing key={served} type={type} round={round} puzzle={puzzle} onResult={record} onNext={() => serve(round)} onSkip={() => serve(afterSkip(round, puzzle.id))} />
         : <Finished type={type} round={round} stats={stats} waiting={waiting} onStudy={startStudy} onAgain={() => start(false)} />}
       {!failed && pool && !playing && (
-        <MissedCard items={missed} back={stats?.gotBack ?? 0} how="solve it on the first try" result={result} onTry={() => start(true)} onStudy={startStudy} />
+        <MissedCard items={missed} back={stats?.gotBack ?? 0} how="solve it on the first try" onTry={() => start(true)} onStudy={startStudy} />
       )}
     </div>
   );
@@ -381,18 +383,18 @@ function Playing({ type, round, puzzle, onResult, onNext, onSkip }: {
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
   const stay = () => { if (timer.current) clearTimeout(timer.current); };
 
-  function handleResult(correct: boolean, opts?: { usedHint?: boolean; played?: string[] }) {
+  function handleResult(correct: boolean, opts?: { usedHint?: boolean; played?: string[]; lookedUp?: boolean }) {
     const ms = Date.now() - startedAt;
     const usedHint = !!opts?.usedHint;
     setStoppedAt(Date.now());
     if (opts?.played) { setTried(opts.played); rememberTried(puzzle.id, opts.played); }
     if (scored.current) {
-      setMessage({ good: correct, text: correct || usedHint ? `That's it. It counts once you solve it ${inDays(MISSED_WAIT_DAYS)}.` : "Not that one either." });
+      setMessage({ good: correct, text: correct || usedHint ? `That's it. It counts once you solve it ${inDays(MISSED_WAIT_DAYS)}.` : opts?.played ? "Not that one either." : "Time's up." });
     } else {
       scored.current = true;
       onResult(puzzle, correct && !usedHint, ms);
       setMessage(correct && !usedHint ? { good: true, text: earlier ? `${seconds(ms)}. You got it back.` : `${seconds(ms)}. Right first time.` }
-        : { good: false, text: `${usedHint ? "Solved with a hint, so it counts as missed." : earlier ? "Missed again." : "Missed."} Try it again ${inDays(MISSED_WAIT_DAYS)}.` });
+        : { good: false, text: `${usedHint ? "Solved with a hint, so it counts as missed." : opts?.lookedUp ? "You looked it up, so it counts as missed." : !opts?.played ? "Time's up, so it counts as missed." : earlier ? "Missed again." : "Missed."} Try it again ${inDays(MISSED_WAIT_DAYS)}.` });
     }
     stay();
     if (correct) timer.current = setTimeout(() => next.current(), 900);
@@ -400,7 +402,7 @@ function Playing({ type, round, puzzle, onResult, onNext, onSkip }: {
   }
 
   function study() {
-    if (!scored.current) handleResult(false); // the panel shows the answer
+    if (!scored.current) handleResult(false, { lookedUp: true }); // the panel shows the answer
     stay();
     setStudying(true);
   }

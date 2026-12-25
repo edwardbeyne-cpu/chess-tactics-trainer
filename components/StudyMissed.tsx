@@ -31,6 +31,9 @@ const BUTTON: React.CSSProperties = { borderRadius: "8px", padding: "0.55rem 1re
 const NEXT: React.CSSProperties = { ...BUTTON, backgroundColor: "#4ade80", color: "#0f0f1a", border: "1px solid #4ade80", fontWeight: 800 };
 const BACK: React.CSSProperties = { ...BUTTON, backgroundColor: "transparent", color: "#cbd5e1", border: "1px solid #3a4a6a" };
 
+/** A puzzle counts as studied, and "Next" works, once it has been on screen this long. */
+const SETTLE_MS = 500;
+
 /** The wrong move the way players write it, like "23. Qxd5". */
 function wrongMove(fen: string, tried: string[] | undefined): string | null {
   if (!tried?.length) return null;
@@ -52,24 +55,32 @@ export default function StudyMissed({ items, onSeen, onDone }: {
   onDone: (studied: number) => void;
 }) {
   const [at, setAt] = useState(0);
-  const [furthest, setFurthest] = useState(0);
+  const [studied, setStudied] = useState(() => new Set<string>());
+  const shownAt = useRef(0);
   const item = items[at];
   const seen = useRef(onSeen);
   useEffect(() => { seen.current = onSeen; }, [onSeen]);
-  useEffect(() => { seen.current(item); }, [item]);
+  // Not for one that only flashes by.
+  useEffect(() => {
+    shownAt.current = Date.now();
+    const timer = setTimeout(() => { seen.current(item); setStudied((s) => new Set(s).add(item.key)); }, SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [item]);
+  /** False for the second half of a double click. */
+  const settled = useCallback(() => Date.now() - shownAt.current >= SETTLE_MS, []);
   const go = useCallback((n: number) => {
-    if (n >= items.length) { onDone(items.length); return; }
+    if (!settled()) return;
+    if (n >= items.length) { onDone(studied.size); return; }
     setAt(n);
-    setFurthest((f) => Math.max(f, n));
     window.scrollTo({ top: 0 });
-  }, [items.length, onDone]);
+  }, [items.length, onDone, studied, settled]);
 
   return (
     <div style={{ maxWidth: "1100px", margin: "0 auto", display: "flex", flexDirection: "column", gap: "0.9rem" }}>
-      <button onClick={() => onDone(furthest + 1)} style={{ background: "none", border: "none", padding: "0.2rem 0", color: "#93c5fd", fontSize: "0.9rem", cursor: "pointer", alignSelf: "flex-start" }}>
+      <button onClick={() => onDone(studied.size)} style={{ background: "none", border: "none", padding: "0.2rem 0", color: "#93c5fd", fontSize: "0.9rem", cursor: "pointer", alignSelf: "flex-start" }}>
         ← Stop studying
       </button>
-      <Item key={item.key} item={item} place={`${at + 1} of ${items.length}`} last={at === items.length - 1} onBack={at > 0 ? () => go(at - 1) : null} onNext={() => go(at + 1)} />
+      <Item key={item.key} item={item} place={`${at + 1} of ${items.length}`} last={at === items.length - 1} settled={settled} onBack={at > 0 ? () => go(at - 1) : null} onNext={() => go(at + 1)} />
       <p style={{ color: "#94a3b8", fontSize: "0.86rem", lineHeight: 1.5, margin: 0 }}>
         Nothing here counts. Each puzzle you study rests for {MISSED_WAIT_DAYS} days, and then you can try it for real.
       </p>
@@ -77,8 +88,8 @@ export default function StudyMissed({ items, onSeen, onDone }: {
   );
 }
 
-function Item({ item, place, last, onBack, onNext }: {
-  item: StudyItem; place: string; last: boolean; onBack: (() => void) | null; onNext: () => void;
+function Item({ item, place, last, settled, onBack, onNext }: {
+  item: StudyItem; place: string; last: boolean; settled: () => boolean; onBack: (() => void) | null; onNext: () => void;
 }) {
   const [message, setMessage] = useState<{ good: boolean; text: string } | null>(null);
   const [explaining, setExplaining] = useState(false); // tried or looked up, in place of the board
@@ -97,8 +108,9 @@ function Item({ item, place, last, onBack, onNext }: {
             </div>
           </div>
           <div style={{ display: "flex", gap: "0.5rem", flexShrink: 0 }}>
-            {onBack && <button style={BACK} onClick={onBack}>Previous</button>}
-            {!explaining && <button style={BACK} onClick={() => setExplaining(true)}>Show answer</button>}
+            {/* Kept in place on the first one: the second tap of a double tap must not land on another button. */}
+            <button style={{ ...BACK, visibility: onBack ? "visible" : "hidden" }} disabled={!onBack} onClick={onBack ?? undefined}>Previous</button>
+            {!explaining && <button style={BACK} onClick={() => { if (settled()) setExplaining(true); }}>Show answer</button>}
             <button style={NEXT} onClick={onNext}>{last ? "Finish" : "Next"}</button>
           </div>
         </div>
@@ -110,7 +122,7 @@ function Item({ item, place, last, onBack, onNext }: {
             prompt={`${item.fen.includes(" b ") ? "Black" : "White"} to move. Take your time.`}
             onResult={(correct, opts) => {
               if (opts?.played) setTried(opts.played);
-              setMessage(correct ? { good: true, text: "That's it. Here is why it works, and why the other move didn't." }
+              setMessage(correct ? { good: true, text: tried ? "That's it. Here is why it works, and why the other move didn't." : "That's it. Here is why it works." }
                 : opts?.usedHint ? { good: true, text: "That's the move, with a hint." } : { good: false, text: "Not that one. Here is why." });
               setExplaining(true);
             }}

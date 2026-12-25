@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { CARD, className, CLASS_NAME, gameDate, H1, KIND_NAME, MomentPractice, moveName, PRIMARY, QUIET, tacticName, TEXT } from "@/components/MomentPractice";
 import MissedCard, { inDays } from "@/components/MissedCard";
+import { studyOrder } from "@/lib/study-log";
 import { countKinds, daysUntil, itemsOf, pickSession, SESSION_SIZE, standings, stateOf, type Item, type KindCount, type Standing } from "@/lib/moment-practice";
 import { loadAttempts, MOMENT_LOG_KEY, type Attempt } from "@/lib/moment-log";
 import { gameUrl, loadGames, type CheckedGame } from "@/lib/moment-store";
@@ -189,7 +190,11 @@ function MissedMoments({ data, onOpen }: { data: Data; onOpen: (items: Item[], t
       back={seen.length - missed.length}
       how="solve it without help"
       onTry={() => onOpen(missed.filter(ready).map((m) => m.item), "Missed", false)}
-      onStudy={() => onOpen(missed.filter((m) => !ready(m)).reverse().map((m) => m.item), "Study", true)}
+      onStudy={() => {
+        const waiting = missed.filter((m) => !ready(m)).map((m) => ({ ...m, id: m.item.id, misses: m.standing.misses, lastAt: m.standing.practicedAt ?? m.standing.lastAt }));
+        const practiced = new Map(waiting.flatMap((m) => (m.standing.practicedAt === null ? [] : [[m.id, m.standing.practicedAt] as const])));
+        onOpen(studyOrder(waiting, practiced).map((m) => m.item), "Study", true);
+      }}
     />
   );
 }

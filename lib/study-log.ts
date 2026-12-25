@@ -1,7 +1,7 @@
 /**
  * What helps to study a missed puzzle later: the wrong move that was played,
- * and when a drill puzzle was last studied. For the training sets the date is
- * on the puzzle itself (see markStudied in lib/woodpecker.ts).
+ * and when a puzzle was last studied. In the training sets the wait after
+ * studying is saved on the puzzle itself (see markStudied in lib/woodpecker.ts).
  *
  * This stays on the device. Losing it costs an explanation, never progress.
  */
@@ -13,7 +13,7 @@ interface StudyLog {
   version: 1;
   /** Puzzle id → the line on the board up to and including the wrong move, UCI. The newest last. */
   tried: Array<[id: string, moves: string[]]>;
-  /** Drill puzzle id → when it was last studied. */
+  /** Puzzle id → when it was last studied. */
   studied: Array<[id: string, at: number]>;
 }
 
@@ -51,4 +51,14 @@ export function rememberStudied(id: string): void {
 
 export function studiedAt(): Map<string, number> {
   return new Map(load().studied);
+}
+
+/**
+ * What to study first: what was not looked at since it was missed, the most
+ * missed at the top. Then the rest, the longest ago first, so that a study
+ * session goes on where the last one stopped.
+ */
+export function studyOrder<T extends { id: string; misses: number; lastAt: number }>(list: T[], studied = studiedAt()): T[] {
+  const seen = (x: T) => { const at = studied.get(x.id) ?? 0; return at >= x.lastAt ? at : 0; };
+  return [...list].sort((a, b) => seen(a) - seen(b) || b.misses - a.misses || b.lastAt - a.lastAt);
 }
