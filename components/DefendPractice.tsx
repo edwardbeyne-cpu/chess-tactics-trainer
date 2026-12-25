@@ -202,19 +202,18 @@ const TOO_SOON_MS = 700;
 
 const arrow = (uci: string, brush: string) => ({ from: uci.slice(0, 2), to: uci.slice(2, 4), brush });
 
+/** Whether the last press was on the keyboard. Kept here because every position is a new component. */
+let byKey = false;
+if (typeof document !== "undefined") {
+  document.addEventListener("keydown", () => { byKey = true; }, true);
+  document.addEventListener("pointerdown", () => { byKey = false; }, true);
+}
+
 /** The button that was pressed is often gone in the next step. Then the keyboard goes on from the question. */
 function useKeyboardPlace(step: Step) {
   const question = useRef<HTMLParagraphElement>(null);
-  const byKey = useRef(false);
   useEffect(() => {
-    const key = () => { byKey.current = true; };
-    const pointer = () => { byKey.current = false; };
-    document.addEventListener("keydown", key, true);
-    document.addEventListener("pointerdown", pointer, true);
-    return () => { document.removeEventListener("keydown", key, true); document.removeEventListener("pointerdown", pointer, true); };
-  }, []);
-  useEffect(() => {
-    if (byKey.current && document.activeElement === document.body) question.current?.focus({ preventScroll: true });
+    if (byKey && document.activeElement === document.body) question.current?.focus({ preventScroll: true });
   }, [step]);
   return question;
 }
@@ -243,11 +242,15 @@ function Playing({ p, exercise, check, title, size, done, note, onResult, onNext
   const first = useRef<{ clean: boolean; text: string } | null>(null); // the first result counts, the rest is practice
   const checking = useRef<object | null>(null); // stands for the move the engine is looking at
   const other = useRef<string | null>(null); // the move on the board, when it is right but not the first on the list
+  const unsure = useRef(false); // no engine to check it
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const quietSince = useRef(0); // when this step came up, or the button was last pressed
   const question = useKeyboardPlace(step);
+  const card = useRef<HTMLDivElement>(null);
   useEffect(() => {
     quietSince.current = performance.now();
+    // On a phone the menu makes room, so that the answers below the board are on the screen too.
+    if (window.innerWidth < 700) card.current?.scrollIntoView({ block: "start" });
     return () => { if (timer.current) clearTimeout(timer.current); };
   }, []);
 
@@ -259,6 +262,7 @@ function Playing({ p, exercise, check, title, size, done, note, onResult, onNext
     if (timer.current) clearTimeout(timer.current);
     checking.current = null; // a verdict still on its way has no board to go to
     other.current = null;
+    unsure.current = false;
     quietSince.current = performance.now();
     setStep(next);
     setLeaving(false);
@@ -270,7 +274,10 @@ function Playing({ p, exercise, check, title, size, done, note, onResult, onNext
     timer.current = setTimeout(() => goTo(next), PAUSE_MS);
   };
   const score = (clean: boolean): string => {
-    if (first.current) return first.current.clean ? "" : clean ? COUNTS_LATER : first.current.text;
+    if (first.current) {
+      const again = first.current.clean ? "" : first.current.text; // nothing either when it couldn't be saved
+      return clean && again ? COUNTS_LATER : again;
+    }
     const text = onResult({ clean, saw: saw.current, ms: Date.now() - startedAt });
     first.current = { clean, text };
     return text;
@@ -312,7 +319,7 @@ function Playing({ p, exercise, check, title, size, done, note, onResult, onNext
     if (solved) {
       const move = other.current ?? p.good[0];
       setPlayed(move);
-      if (clean) tell("good", rightMove(p, move), score(true));
+      if (clean) tell("good", unsure.current ? "The engine isn't running, so your move couldn't be checked." : rightMove(p, move), score(true));
       else tell("bad", "Solved with a hint.", score(false));
       goSoon("answer");
     } else {
@@ -330,8 +337,10 @@ function Playing({ p, exercise, check, title, size, done, note, onResult, onNext
     const right = await isRight((...q) => check.judge(...q), p, ask, uci);
     if (checking.current !== own) return false;
     checking.current = null;
-    if (right) other.current = uci;
-    return right;
+    unsure.current = right === null;
+    if (right === false) return false;
+    other.current = uci;
+    return true;
   }
 
   function study() {
@@ -367,7 +376,7 @@ function Playing({ p, exercise, check, title, size, done, note, onResult, onNext
         .defend-head { display: grid; grid-template: "title tools" "said tools" / 1fr auto; column-gap: 0.4rem; align-items: center; }
         @media (max-width: 699px) { .defend-head { grid-template: "title tools" "said said" / 1fr auto; row-gap: 0.3rem; } .defend-said { min-height: 2.8em; } }
       `}</style>
-      <div style={{ ...CARD, padding: "0.8rem 0 1rem" }}>
+      <div ref={card} style={{ ...CARD, padding: "0.8rem 0 1rem" }}>
         <div className="defend-head" style={{ padding: "0 0.9rem 0.6rem" }}>
           <div style={{ gridArea: "title", color: "#e2e8f0", fontWeight: 800, fontSize: "clamp(0.88rem, 3.8vw, 0.98rem)" }}>{title} {number} of {size}</div>
           <div aria-live="polite" className="defend-said" style={{
@@ -441,7 +450,7 @@ function BesideBoard({ board, children }: { board: (width: number) => React.Reac
   const { boardWidth, isDesktop } = useBoardSize();
   return (
     <div style={{ display: "flex", flexDirection: isDesktop ? "row-reverse" : "column", alignItems: isDesktop ? "flex-start" : "center", justifyContent: "center", gap: isDesktop ? "1rem" : "0.5rem" }}>
-      <style>{`@media (min-width: 1240px) { .defend-side { width: 290px !important; margin-left: -70px; } } @media (min-width: 1700px) { .defend-side { width: 255px !important; margin-left: -35px; } }`}</style>
+      <style>{`@media (max-width: 900px) { .defend-side { padding-left: 0.5rem !important; } } @media (min-width: 1240px) { .defend-side { width: 290px !important; margin-left: -70px; } } @media (min-width: 1700px) { .defend-side { width: 255px !important; margin-left: -35px; } }`}</style>
       {/* The file letters stick out on the right, which would widen the page on a phone. */}
       <div style={{ width: boardWidth, height: boardWidth, overflow: "hidden", flexShrink: 0 }}>{board(boardWidth)}</div>
       <div className={isDesktop ? "defend-side" : undefined} style={{ width: isDesktop ? "220px" : "100%", flexShrink: 0, padding: isDesktop ? 0 : "0 0.9rem", boxSizing: "border-box" }}>{children(isDesktop)}</div>

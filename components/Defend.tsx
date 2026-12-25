@@ -146,9 +146,9 @@ function ExerciseCard({ exercise, data, onStart }: { exercise: Exercise; data: D
         <p style={{ ...TEXT, color: "#cbd5e1" }}>{exercise.what}</p>
         <p style={{ ...TEXT, marginTop: "0.5rem" }}>{exercise.how}</p>
         {stats && (
-          <dl style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(100px, 1fr))", gap: "0.8rem", margin: "1rem 0 0" }}>
+          <dl style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(80px, 1fr))", gap: "0.8rem", margin: "1rem 0 0" }}>
             <Fact label="Your rating" value={String(stats.rating)} note={stats.rating === stats.startRating ? undefined : `started at ${stats.startRating}`} />
-            <Fact label="All right" value={percent(stats.recent.clean, stats.recent.tried)} note={`of the last ${stats.recent.tried}`} />
+            <Fact label="Both right" value={percent(stats.recent.clean, stats.recent.tried)} note={`of the last ${stats.recent.tried}`} />
             <Fact label="Positions" value={String(stats.tried)} />
           </dl>
         )}

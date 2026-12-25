@@ -179,8 +179,8 @@ describe("judging a move", () => {
     expect(judge).not.toHaveBeenCalled();
   });
 
-  it("never calls a quiet move wrong without an engine, but goes by the list for a threat", async () => {
-    expect(await isRight(verdict(null), quiet, moveQuestion(quiet), "g1f1")).toBe(true);
+  it("can't tell about a quiet move without an engine, but goes by the list for a threat", async () => {
+    expect(await isRight(verdict(null), quiet, moveQuestion(quiet), "g1f1")).toBeNull();
     expect(await isRight(verdict(null), pawn, moveQuestion(pawn), "e2e1")).toBe(false);
     expect(await isRight(verdict(null), pawn, threatQuestion(pawn), "c3e5")).toBe(false);
   });

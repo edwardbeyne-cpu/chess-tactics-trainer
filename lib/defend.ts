@@ -215,14 +215,16 @@ export function moveQuestion(p: Position): Question {
   return { fen: p.fen, right: p.good, chance: p.chance, slack: p.kind === "win" ? NEARLY : HOLDS };
 }
 
-/** Whether a move that is not on the list is right all the same. */
+/**
+ * Whether a move that is not on the list is right all the same. Without an
+ * engine the list decides. Only quiet positions have no full list, so there the
+ * answer is null: nobody is told off without proof.
+ */
 export async function isRight(
   judge: (fen: string, move: string, best: string, chance: number | null, slack: number) => Promise<boolean | null>, p: Position, q: Question, move: string
-): Promise<boolean> {
+): Promise<boolean | null> {
   if (q.fen === p.fen && move === p.mistake) return false; // the game showed why
-  const verdict = await judge(q.fen, move, q.right[0], q.chance, q.slack);
-  // Without an engine the list decides. Only quiet positions have no full list: there, nobody is told off without proof.
-  return verdict ?? (p.kind === "quiet" && q.fen === p.fen);
+  return (await judge(q.fen, move, q.right[0], q.chance, q.slack)) ?? (p.kind === "quiet" ? null : false);
 }
 
 // ── Words ───────────────────────────────────────────────────────────────────

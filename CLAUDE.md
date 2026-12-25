@@ -18,7 +18,7 @@ Next.js 16 (App Router), React 19, TypeScript, chess.js, chessground, Stockfish 
 
 ## Commands
 - `npm run dev`, `npm run build`, `npm run lint`
-- `npm test` — training rules, drills, My Games, profile, backup, sync, AWS files
+- `npm test` — training rules, drills, Defend, My Games, profile, backup, sync, AWS files
 - `npm run check:site` — every page of the export in real Chrome, under the live security headers
 - `npm run sync:dev` — local sync API (see README.md)
 - `npx tsc --noEmit`
@@ -38,6 +38,7 @@ lib/game-analysis.ts   checks every move of the last 50 games with Stockfish
 lib/woodpecker.ts      sets, blocks, reviews, difficulty: all training rules live here
 lib/stockfish-client.ts StockfishClient (batch) and LiveEngine (study panel)
 lib/drills.ts          drill types, recommendation, rounds; lib/drill-log.ts keeps every drill attempt
+lib/defend.ts          Defend: positions, rounds, judging a move, and what the summary says
 lib/moments.ts         My Games: which moves swung a game, what kind of mistake, which moves are right (no engine, no storage)
 lib/moment-scan.ts     finds the moments of one game in two engine passes; lib/moment-check.ts judges an unlisted move live
 lib/moment-sync.ts     fetches new games and checks them one by one; lib/scan-turn.ts lets one engine scan run at a time
@@ -53,6 +54,7 @@ infra/aws/             the AWS stack and its runbook; scripts/deploy-aws.sh depl
 
 /app/training          WoodpeckerTrainer → TacticBoard, StockfishAnalysis (study panel)
 /app/drills            Drills: one tactic at a time, recommended from games and sets
+/app/defend            Defend → DefendPractice: see what the opponent threatens, and don't blunder
 /app/my-games          MyGames → MomentPractice: the player's own mistakes, redone until mastered
 /app/training-plan     Progress → ImprovementCharts (mastered, puzzle rating, Chess.com rating on one timeline)
 /app/settings          Settings, including links to the extra tools
@@ -73,6 +75,13 @@ Extra tools (Threat Detection, Custom Puzzles, Tools, Dashboard) are off the men
 - Separate from the sets: drill attempts never change a set, a review or the puzzle level. Drills skip puzzles that are in a set, and new sets skip puzzles that were drilled.
 - Only the attempts are stored (`ctt_drills`). Ratings, accuracy and what to repeat are worked out from them.
 - Recommended first: the tactic missed most in the player's games, and the one that goes wrong in the sets more than average.
+
+## Defend
+- Two exercises. "Stop the threat": play the move the opponent threatens, then a move that stops it. "What's going on here?": half threats, a quarter wins, a quarter quiet; say which, then play. The kinds must look the same until the first answer: no rating, theme or last move, and no position in check.
+- The positions are Lichess puzzles one move earlier, from the side that went wrong. `public/defend/*.json` has the rows (types in `Rows` in `lib/defend.ts`), made by `scripts/build-defend.mjs`.
+- Results go into the drill log under the types `defend` and `whatsGoingOn`, so rating, accuracy, the Missed list and its 3 days come out of `drillStats()`, and they sync. The Drills page must leave these two out. The log only knows whether everything was right, not which question went wrong.
+- A move holds when it costs less than 10 points of win chance. Another threat counts when it does two thirds of the damage. The engine checks every unlisted move before it is called wrong. Without an engine the list decides, and a quiet move is let through.
+- The summary comes after every position, right or wrong, and waits for "Next". A round has the address `/app/defend?round=<exercise>`; after a reload the overview is back.
 
 ## My Games
 - A moment is a move of the player that cost 15 points of win chance or more (25 in the first six moves), unless it changed nothing. Kinds: blundered material, missed their tactic, missed your tactic, positional slip.
