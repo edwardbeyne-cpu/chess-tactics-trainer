@@ -2,35 +2,37 @@
 /**
  * Makes the positions for Defend: public/defend/threat.json, quiet.json and win.json.
  *
- *   node scripts/build-defend.mjs --work <folder>             everything, about 3 hours with 4 engines
+ *   node scripts/build-defend.mjs --work <folder>               everything: about 3 hours with 4 engines
  *   node scripts/build-defend.mjs --work <folder> --engines 2
- *   node scripts/build-defend.mjs --work <folder> --pick      only choose again from what is in the folder
+ *   node scripts/build-defend.mjs --work <folder> --pick        only choose again from what is in the folder
  *
- * It can be stopped at any time. What the engine found is in the work folder,
- * and the next run goes on from there. The rules are not in there, so after a
- * change in defend-rules.mjs only positions that were never looked at take time.
+ * It can be stopped at any time. What the engine found is kept in the work
+ * folder, and the next run goes on from there. The rules (defend-rules.mjs) are
+ * applied afterwards, so changing one only costs the positions that were never
+ * looked at closely before.
  *
  * Where they come from: a Lichess puzzle starts with a mistake from a real
- * game, and the solution punishes it. One move earlier, seen from the side
- * about to go wrong, it is a position to defend, if something was threatened
- * already, or a quiet one in which a natural move lost.
+ * game, and its solution punishes that. One move earlier, seen from the side
+ * about to go wrong, it is a position to defend if something was threatened
+ * already, and a quiet one if a natural move lost out of nothing.
  *
- *   1. scan     every puzzle, quickly: is there a threat, or nothing at all?
- *   2. check    what is left, deeper, with loose rules in step 1 and the real ones here
- *   3. confirm  once more, deeper still. The rules have to hold both times and
- *               the same moves have to be right, or the answer hangs by a thread.
+ *   1. scan     every puzzle, quickly (depth 10), to drop what is clearly neither
+ *   2. check    the rest (depth 15), with the real rules
+ *   3. confirm  what is left (depth 18). The rules have to hold both times, with the same threat and the same
+ *               right moves. Otherwise the answer depends on how long the engine looks.
  *   4. pick     a set for every 100 rating points
  *
- * Whether there is a threat is measured by passing: the opponent moves twice.
- * The rules (defend-rules.mjs) are strict because a player is told "wrong" on
- * the strength of them: one threat that stands out, that wins material or mates
- * within three moves, few moves that stop it, and a clear gap to the next one.
- * A right move that also wins something is out: that is a position to win.
+ * Whether something is threatened is measured by passing: the opponent moves
+ * twice. The rules are strict because a player is told "wrong" on the strength
+ * of them. One threat stands out, and it wins material or mates within three
+ * moves, so there is something to see. Few moves stop it, with a clear gap to
+ * the next one. The right move doesn't win anything: that is a position to win.
  *
- * The three kinds are mixed in "What's going on here?", so nothing but the
- * chess may tell them apart. No position is a check (that is always something
- * to stop), and the quiet ones and the wins are picked to match the threats in
- * side to move, pieces on the board, material, move number and queens.
+ * "What's going on here?" mixes the three kinds, so nothing but the chess may
+ * tell them apart. None is a check, which is always something to stop. The
+ * quiet ones and the wins are picked to look like the threats: side to move,
+ * pieces on the board, material, move number, queens and number of legal moves.
+ * Material is the one thing that can't be evened out (see toSolve below).
  *
  * The files are rows without names, moves are UCI, chances are the player's in percent:
  *   threat  id, fen, rating, tag, threat, good, best, chance, passed, mistake, punish
@@ -46,12 +48,12 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { Chess } from "chess.js";
 import { Engine } from "./defend-engine.mjs";
-import { after, chanceOf, legalMoves, looks, LOOSE, passed, payoff, quietProblem, RULES, tellingTag, threatProblem, threatTag, wayOf, winProblem } from "./defend-rules.mjs";
+import { after, ahead, chanceOf, legalMoves, looks, LOOSE, passed, payoff, quietProblem, RULES, tacticTag, tellingTag, threatProblem, wayOf, winProblem } from "./defend-rules.mjs";
 
 const DRILLS = fileURLToPath(new URL("../public/drills/", import.meta.url));
 const OUT = fileURLToPath(new URL("../public/defend/", import.meta.url));
 const { values: opt } = parseArgs({
-  options: { work: { type: "string" }, engines: { type: "string", default: "4" }, pick: { type: "boolean", default: false }, until: { type: "string", default: "pick" }, out: { type: "string", default: OUT } },
+  options: { work: { type: "string" }, engines: { type: "string", default: "4" }, pick: { type: "boolean", default: false }, out: { type: "string", default: OUT } },
 });
 if (!opt.work) throw new Error("Say where to keep the work: --work <folder>");
 mkdirSync(opt.work, { recursive: true });
@@ -72,7 +74,7 @@ function order(id) {
   return (h ^ (h >>> 15)) >>> 0;
 }
 
-/** Those of the drills first, then those the training sets are made from. */
+/** Those of the drills first, then those the training sets are made from: the drills alone don't give enough. */
 async function puzzles() {
   const all = new Map();
   const add = (id, fen, moves, rating, tags) => {
@@ -107,25 +109,26 @@ function saved(name) {
 /** Does `work` for every puzzle on the list that isn't saved yet, with several engines side by side. */
 async function run(name, list, work) {
   const done = saved(name);
-  const todo = opt.pick ? [] : list.filter((p) => !done.has(p.id));
+  const key = (p) => p.key ?? p.id;
+  const todo = opt.pick ? [] : list.filter((p) => !done.has(key(p)));
   const started = Date.now();
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(Number(opt.engines), todo.length) }, async () => {
     const engine = await Engine.start();
     while (next < todo.length) {
       const p = todo[next++];
-      const found = { id: p.id, ...(await work(engine, p)) };
-      done.set(p.id, found);
+      const found = { id: key(p), ...(await work(engine, p)) };
+      done.set(found.id, found);
       appendFileSync(`${opt.work}/${name}.jsonl`, `\n${JSON.stringify(found)}`);
       if (next % 200 === 0) console.log(`${name}: ${next} of ${todo.length}, ${Math.round((Date.now() - started) / 60_000)} min`);
     }
     engine.stop();
   }));
-  return (p) => done.get(p.id) ?? {};
+  return (p) => done.get(key(p)) ?? {};
 }
 
 const askable = (fen) => passed(fen) !== null && legalMoves(fen) >= RULES.fewest;
-const look = async (engine, fen, depth, count, threats = 3) => ({ here: await engine.search(fen, { depth, count }), pass: await engine.search(passed(fen), { depth, count: threats }) });
+const look = async (engine, fen, depth, count) => ({ here: await engine.search(fen, { depth, count }), pass: await engine.search(passed(fen), { depth, count: 3 }) });
 /** What the player has left after the mistake of the real game. */
 const slip = async (engine, p, depth) => 100 - chanceOf((await engine.search(after(p.fen, p.mistake), { depth }))[0]);
 
@@ -143,7 +146,6 @@ function kindOf(p, found, rules) {
 }
 const maybe = all.filter((p) => kindOf(p, scan(p), LOOSE));
 console.log(`${all.length} puzzles, ${maybe.length} to check`);
-if (opt.until === "scan") process.exit();
 
 // ── 2. Check ────────────────────────────────────────────────────────────────
 
@@ -153,22 +155,29 @@ console.log(`${likely.length} to confirm`);
 
 // ── 3. Confirm ──────────────────────────────────────────────────────────────
 
-/** Only as many moves as the rules need: the deep search takes most of the time. */
+/** The moves that hold, best first. */
+const holds = (found) => found.here.filter((l) => chanceOf(l) >= chanceOf(found.here[0]) - RULES.hold).map((l) => l.move);
+/** Only as many moves as the rules need: these searches take most of the time. */
 const confirm = await run("confirm", likely, async (engine, p) => {
-  const quiet = kindOf(p, check(p), RULES) === "quiet";
+  const before = check(p);
+  const quiet = kindOf(p, before, RULES) === "quiet";
   return {
-    ...(await look(engine, p.fen, 18, quiet ? 3 : RULES.holdMax + 1, 2)), slip: await slip(engine, p, 16),
+    here: await engine.search(p.fen, { depth: 18, count: quiet ? 2 : holds(before).length + 1 }),
+    pass: await engine.search(passed(p.fen), { depth: 17, count: 2 }),
+    slip: await slip(engine, p, 15),
     ...(quiet && { every: await engine.search(p.fen, { depth: 12, count: 218, plies: 1 }) }),
   };
 });
-const holds = (found) => found.here.filter((l) => chanceOf(l) >= chanceOf(found.here[0]) - RULES.hold).map((l) => l.move);
+/** Short games and pawn endings repeat themselves: a board that was there before is not a new position. */
+const boards = new Set();
+const isNew = (p) => boards.size < boards.add(p.fen.split(" ").slice(0, 2).join(" ")).size;
 const sure = { threat: [], quiet: [] };
 for (const p of likely) {
   const kind = kindOf(p, check(p), RULES);
   const found = confirm(p);
   if (kind !== kindOf(p, found, RULES)) continue;
   if (kind === "threat" && (holds(check(p)).sort().join() !== holds(found).sort().join() || check(p).pass[0].move !== found.pass[0].move)) continue;
-  sure[kind].push(p);
+  if (isNew(p)) sure[kind].push(p);
 }
 console.log(`${sure.threat.length} threats, ${sure.quiet.length} quiet positions`);
 
@@ -202,7 +211,7 @@ function lesson(p) {
   const { here, pass } = confirm(p);
   const move = here[0].move;
   return [
-    `tag ${threatTag(passed(p.fen), pass[0], p)}`, `way ${wayOf(p.fen, threatLine(p), move)}`, `piece ${new Chess(p.fen).get(move.slice(0, 2)).type}`,
+    `tag ${tacticTag(passed(p.fen), pass[0], p)}`, `way ${wayOf(p.fen, threatLine(p), move)}`, `piece ${new Chess(p.fen).get(move.slice(0, 2)).type}`,
     `rating ${pass[0].move === p.moves[1] ? "fits" : "is about something else"}`,
   ];
 }
@@ -215,31 +224,43 @@ function evenly(list) {
   return { ...goal, "rating fits": 1 };
 }
 
-/** How a position looks before anything is known about it. */
-const appearance = (p) => Object.entries(looks(p.fen)).map(([k, v]) => `${k} ${v}`);
+/** How a position looks before anything is known about it. Material counts three times: it is the first thing players count. */
+const appearance = (p) => Object.entries(looks(p.fen)).flatMap(([k, v]) => Array(k === "ahead" ? 3 : 1).fill(`${k} ${v}`));
 function likeThese(list) {
   const goal = {};
   for (const key of list.flatMap(appearance)) goal[key] = (goal[key] ?? 0) + 1 / list.length;
   return goal;
 }
 
-const taken = new Set(maybe.map((p) => p.id));
-/** A normal puzzle, from where the player moves. */
-const toSolve = (p) => ({ ...p, fen: after(p.fen, p.moves[0]), solution: p.moves.slice(1) });
+const used = new Set([...sure.threat, ...sure.quiet].map((p) => p.id));
+/**
+ * A normal puzzle, from where the player moves. Lichess has none in which that
+ * side is ahead at the start, and most often it is behind. The other two kinds
+ * are the reverse. So counting material would be enough to tell them apart.
+ * That is why only puzzles that start level are used, and those that have the
+ * player ahead after the first two moves of the solution, with more to win.
+ */
+function toSolve(p) {
+  const start = after(p.fen, p.moves[0]);
+  const later = p.moves.length > 3 ? after(after(start, p.moves[1]), p.moves[2]) : null;
+  return later && ahead(later) > 0 ? { ...p, key: `${p.id} later`, fen: later, solution: p.moves.slice(3) } : { ...p, fen: start, solution: p.moves.slice(1) };
+}
 const picked = { threat: [], quiet: [], win: [] };
+let win;
 for (let band = FROM; band < TO; band += 100) {
   const wanted = WANTED(band);
   const threats = sure.threat.filter((p) => bandOf(p) === band);
   const quiet = sure.quiet.filter((p) => bandOf(p) === band);
-  const mine = pickLike(threats, wanted.threat, lesson, evenly(threats));
-  const goal = likeThese(mine);
-  // Solvers are mostly behind, because the mistake before was often a capture. So the wins are chosen by their looks first.
-  const normal = all.filter((p) => bandOf(p) === band && !taken.has(p.id)).map(toSolve).filter((p) => askable(p.fen));
-  const tries = pickLike(normal, 6 * wanted.win, appearance, goal);
-  const win = await run("win", tries, (engine, p) => look(engine, p.fen, 15, 2));
+  const found = { threat: pickLike(threats, wanted.threat, lesson, evenly(threats)) };
+  found.quiet = pickLike(quiet, wanted.quiet, appearance, likeThese(found.threat));
+  // The engine only looks at wins that could be picked.
+  const goal = likeThese([...found.threat, ...found.quiet]);
+  const normal = all.filter((p) => bandOf(p) === band && !used.has(p.id)).map(toSolve).filter((p) => ahead(p.fen) >= 0 && askable(p.fen) && isNew(p));
+  const tries = pickLike(normal, 5 * wanted.win, appearance, goal);
+  win = await run("win", tries, (engine, p) => look(engine, p.fen, 15, 2));
   const wins = tries.filter((p) => !winProblem({ ...p, ...win(p) }));
-  const found = { threat: mine, quiet: pickLike(quiet, wanted.quiet, appearance, goal), win: pickLike(wins, wanted.win, appearance, goal) };
-  console.log(band, `threat ${mine.length} of ${threats.length}, quiet ${found.quiet.length} of ${quiet.length}, win ${found.win.length} of ${wins.length}`);
+  found.win = pickLike(wins, wanted.win, appearance, goal);
+  console.log(band, `threat ${found.threat.length} of ${threats.length}, quiet ${found.quiet.length} of ${quiet.length}, win ${found.win.length} of ${wins.length}`);
   for (const kind in found) picked[kind].push(...found[kind]);
 }
 
@@ -251,12 +272,13 @@ const rows = {
   threat: (p) => {
     const { here, pass } = confirm(p);
     return [
-      p.id, p.fen, p.rating, threatTag(passed(p.fen), pass[0], p), threatLine(p).join(" "), holds(confirm(p)).join(" "), here[0].pv.slice(1, LINE).join(" "),
+      p.id, p.fen, p.rating, tacticTag(passed(p.fen), pass[0], p), threatLine(p).join(" "), holds(confirm(p)).join(" "), here[0].pv.slice(1, LINE).join(" "),
       percent(chanceOf(here[0])), percent(100 - chanceOf(pass[0])), p.mistake, p.moves.slice(1).join(" "),
     ];
   },
   quiet: (p) => [p.id, p.fen, p.rating, confirm(p).here[0].pv.slice(0, LINE).join(" "), percent(chanceOf(confirm(p).here[0])), p.mistake, p.moves.slice(1).join(" ")],
-  win: (p) => [p.id, p.fen, p.rating, tellingTag(p.tags), p.solution.join(" ")],
+  // The tags belong to the whole puzzle, so they don't fit one that starts later.
+  win: (p) => [p.id, p.fen, p.rating, p.key ? tacticTag(p.fen, win(p).here[0]) : tellingTag(p.tags), p.solution.join(" ")],
 };
 mkdirSync(opt.out, { recursive: true });
 for (const kind in rows) {
