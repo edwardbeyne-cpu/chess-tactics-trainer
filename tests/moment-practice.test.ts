@@ -30,7 +30,7 @@ const game = (n: number, moments: Moment[], over: Partial<CheckedGame> = {}): Ch
 /** Solves (or not) and lets a second pass. */
 const attempt = (id: string, clean: boolean) => { recordAttempt(id, clean, 5000); vi.setSystemTime(Date.now() + 1000); };
 const standing = (id: string) => standings(loadAttempts()).get(id);
-const tomorrow = (days = 1) => vi.setSystemTime(new Date(2026, 11, new Date(Date.now()).getDate() + days, 9, 0));
+const tomorrow = (days = 1) => { const d = new Date(); vi.setSystemTime(new Date(d.getFullYear(), d.getMonth(), d.getDate() + days, 9, 0)); };
 
 describe("the schedule", () => {
   it("brings a solved moment back after 1, 3, 7 and 21 days, then it is mastered", () => {
@@ -49,15 +49,30 @@ describe("the schedule", () => {
     expect(stateOf(standing("g:1"))).toBe("mastered");
   });
 
-  it("starts over after a miss, however far it was", () => {
+  it("waits three days after a miss, however far it was, and goes on from there", () => {
     attempt("g:1", true); tomorrow(); attempt("g:1", true); tomorrow(3); attempt("g:1", true);
-    expect(standing("g:1")!.stage).toBe(2);
+    expect(standing("g:1")).toMatchObject({ stage: 2, misses: 0, missed: false });
     tomorrow(7);
     attempt("g:1", false);
-    expect(stateOf(standing("g:1"))).toBe("due"); // back in the same session
+    expect(standing("g:1")).toMatchObject({ misses: 1, missed: true });
+    expect([stateOf(standing("g:1")), daysUntil(standing("g:1")!.dueAt!)]).toEqual(["waiting", 3]);
+    tomorrow(3);
+    expect(stateOf(standing("g:1"))).toBe("due");
     attempt("g:1", true);
-    expect(standing("g:1")!.stage).toBe(0);
-    expect(daysUntil(standing("g:1")!.dueAt!)).toBe(1);
+    expect(standing("g:1")).toMatchObject({ misses: 1, missed: false });
+    expect(daysUntil(standing("g:1")!.dueAt!)).toBe(7);
+  });
+
+  it("takes a try before the wait is over as practice, right or wrong, and waits again", () => {
+    attempt("g:1", false); attempt("g:1", true); // the way a session used to repeat a miss
+    expect(standing("g:1")).toMatchObject({ misses: 1, missed: true });
+    tomorrow(2);
+    attempt("g:1", false); attempt("g:1", true);
+    expect(standing("g:1")).toMatchObject({ misses: 1, missed: true });
+    expect(daysUntil(standing("g:1")!.dueAt!)).toBe(3);
+    tomorrow(3);
+    attempt("g:1", false);
+    expect(standing("g:1")).toMatchObject({ misses: 2, missed: true });
   });
 
   it("isn't moved by solving a moment again before it is due", () => {
@@ -82,8 +97,9 @@ describe("a session", () => {
   ]);
 
   it("is about ten: what is due first, then the biggest new swings, slips last", () => {
-    attempt("live/1:24", true);
     attempt("live/2:30", false);
+    tomorrow(3);
+    attempt("live/1:24", true);
     tomorrow();
     const ids = pickSession(items, loadAttempts());
     expect(ids).toHaveLength(10);
@@ -97,27 +113,28 @@ describe("a session", () => {
     expect(pickSession(items, loadAttempts(), Date.now(), 99)).not.toContain("live/2:52");
   });
 
-  const run = (ids: string[], solves: (id: string, tryNo: number) => boolean): { served: string[]; end: Session } => {
+  const run = (ids: string[], solves: (id: string) => boolean): { served: string[]; end: Session } => {
     let s = newSession(ids);
     const served: string[] = [];
     for (let id = nextInSession(s); id !== null; id = nextInSession(s)) {
       served.push(id);
       if (served.length > 200) throw new Error("the session never ends");
-      s = afterAttempt(s, id, solves(id, served.filter((x) => x === id).length));
+      s = afterAttempt(s, id, solves(id));
     }
     return { served, end: s };
   };
 
-  it("brings a miss back after three others, until it is solved", () => {
-    const { served, end } = run(["a", "b", "c", "d", "e", "f", "g", "h"], (id, tryNo) => id !== "a" || tryNo === 3);
-    expect(served.flatMap((id, i) => (id === "a" ? [i] : []))).toEqual([0, 4, 8]);
-    expect(end.first).toHaveLength(8);
-    expect(end.first.filter((f) => !f.clean)).toEqual([{ id: "a", clean: false }]);
+  it("shows every moment once, also the missed ones", () => {
+    const { served, end } = run(["a", "b", "c"], (id) => id !== "a");
+    expect(served).toEqual(["a", "b", "c"]);
+    expect(end).toEqual({ size: 3, queue: [], first: [{ id: "a", clean: false }, { id: "b", clean: true }, { id: "c", clean: true }] });
   });
 
-  it("ends even when nothing is solved", () => {
-    expect(run(["a", "b", "c"], () => false).served).toHaveLength(12);
-    expect(run(["a"], () => true).served).toEqual(["a"]);
+  it("leaves out a missed one until its wait is over", () => {
+    attempt("live/2:52", false);
+    expect(pickSession(items, loadAttempts(), Date.now(), 99)).not.toContain("live/2:52");
+    tomorrow(3);
+    expect(pickSession(items, loadAttempts())[0]).toBe("live/2:52");
   });
 });
 

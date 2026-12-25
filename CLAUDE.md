@@ -76,7 +76,7 @@ Extra tools (Threat Detection, Custom Puzzles, Tools, Dashboard) are off the men
 
 ## My Games
 - A moment is a move of the player that cost 15 points of win chance or more (25 in the first six moves), unless it changed nothing. Kinds: blundered material, missed their tactic, missed your tactic, positional slip.
-- Solved without help it returns after 1, 3, 7 and 21 days and is then mastered. A miss, a hint or the study panel starts that over. No time limit. Attempts never change the sets or the puzzle level.
+- Solved without help it returns after 1, 3, 7 and 21 days and is then mastered. A miss, a hint, "Show answer" or the study panel puts it on the Missed list: it waits 3 days before a solve counts, and trying it earlier starts that over. A session never repeats a moment. No time limit. Attempts never change the sets or the puzzle level.
 - Every move within 5 points of the best is right. A move that is not on the stored list is checked by the engine before it is called wrong.
 - A moment is known by its game and ply. Bump `MOMENTS_VERSION` when the method changes: the newest 50 games are checked again and the attempts stay.
 - A session has the address `/app/my-games?practice=1`, so Back returns to the overview. It holds nothing else: after a reload the overview is back.

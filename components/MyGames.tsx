@@ -4,7 +4,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { CARD, className, CLASS_NAME, gameDate, H1, inDays, KIND_NAME, MomentPractice, moveName, PRIMARY, QUIET, tacticName, TEXT } from "@/components/MomentPractice";
+import { CARD, className, CLASS_NAME, gameDate, H1, KIND_NAME, MomentPractice, moveName, PRIMARY, QUIET, tacticName, TEXT } from "@/components/MomentPractice";
+import MissedCard, { inDays } from "@/components/MissedCard";
 import { countKinds, daysUntil, itemsOf, pickSession, SESSION_SIZE, standings, stateOf, type Item, type KindCount, type Standing } from "@/lib/moment-practice";
 import { loadAttempts, MOMENT_LOG_KEY, type Attempt } from "@/lib/moment-log";
 import { gameUrl, loadGames, type CheckedGame } from "@/lib/moment-store";
@@ -41,8 +42,10 @@ interface Practice {
   key: number;
   title: string;
   items: Item[];
-  /** What a next session picks from. Null after reviewing one game. */
+  /** What a next session picks from. Null after reviewing one game, or missed ones. */
   from: Filter | null;
+  /** Missed ones that still wait. */
+  study?: boolean;
 }
 
 /** In the address while a session is open, so that Back leads to the overview. */
@@ -123,7 +126,7 @@ export default function MyGames() {
   if (!data) return <div style={{ minHeight: "60vh", display: "grid", placeItems: "center", color: "#94a3b8" }}>Loading…</div>;
   if (practice && inSession) {
     const { from, title } = practice;
-    return <MomentPractice key={practice.key} items={practice.items} title={title} onAgain={from && (() => start(from, title))} onExit={leave} />;
+    return <MomentPractice key={practice.key} items={practice.items} title={title} study={practice.study} onAgain={from && (() => start(from, title))} onExit={leave} />;
   }
 
   const again = () => void startSync(username);
@@ -134,6 +137,7 @@ export default function MyGames() {
         <p style={TEXT}>The moves that swung your own games. Redo each one until you have it.</p>
       </div>
       {data.items.length > 0 && <Today data={data} onStart={() => start(NO_FILTER, "My games")} />}
+      <MissedMoments data={data} onOpen={(items, title, study) => open({ key: Date.now(), title, from: null, items, study })} />
       <SyncStatus sync={sync} data={data} onAgain={again} />
       {data.items.length > 0 && (
         <Overview data={data} filter={filter} onFilter={setFilter} onStart={start} onReview={review} />
@@ -165,6 +169,28 @@ function Today({ data, onStart }: { data: Data; onStart: () => void }) {
       </p>
       {size > 0 && <button style={PRIMARY} onClick={onStart}>Practice {plural(size, "moment")}</button>}
     </div>
+  );
+}
+
+// ── Missed ──────────────────────────────────────────────────────────────────
+
+function MissedMoments({ data, onOpen }: { data: Data; onOpen: (items: Item[], title: string, study: boolean) => void }) {
+  const seen = data.items.flatMap((item) => {
+    const standing = data.standing.get(item.id);
+    return standing && standing.misses > 0 ? [{ item, standing }] : [];
+  });
+  const missed = seen.filter((m) => m.standing.missed).sort((a, b) => a.standing.dueAt! - b.standing.dueAt! || b.standing.misses - a.standing.misses);
+  const ready = (m: (typeof missed)[number]) => stateOf(m.standing, data.now) === "due";
+  return (
+    <MissedCard
+      items={missed.map(({ item, standing }) => ({
+        key: item.id, label: `${moveName(item.moment.fen, item.moment.played)} against ${item.game.opponent}`, misses: standing.misses, dueAt: standing.dueAt!,
+      }))}
+      back={seen.length - missed.length}
+      how="solve it without help"
+      onTry={() => onOpen(missed.filter(ready).map((m) => m.item), "Missed", false)}
+      onStudy={() => onOpen(missed.filter((m) => !ready(m)).reverse().map((m) => m.item), "Study", true)}
+    />
   );
 }
 
@@ -361,8 +387,9 @@ function GameCard({ game, kind, data, onReview }: {
 function MomentRow({ item, standing, now }: { item: Item; standing?: Standing; now: number }) {
   const m = item.moment;
   const state = stateOf(standing, now);
-  const badge = state === "new" ? { text: "New", color: "#93c5fd" } : state === "due" ? { text: "Due", color: "#fbbf24" }
-    : state === "mastered" ? { text: "Mastered", color: "#4ade80" } : { text: `Back ${inDays(daysUntil(standing!.dueAt!, now))}`, color: "#94a3b8" };
+  const badge = state === "new" ? { text: "New", color: "#93c5fd" } : state === "due" ? { text: standing!.missed ? "Ready to try" : "Due", color: "#fbbf24" }
+    : state === "mastered" ? { text: "Mastered", color: "#4ade80" }
+    : { text: `${standing!.missed ? "Missed, ready" : "Back"} ${inDays(daysUntil(standing!.dueAt!, now))}`, color: standing!.missed ? "#fca5a5" : "#94a3b8" };
   // The tactic and the better move stay hidden until the first try: they give it away.
   const tactic = state === "new" ? null : tacticName(m);
   return (

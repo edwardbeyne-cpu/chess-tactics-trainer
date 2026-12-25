@@ -3,13 +3,14 @@
  * out from the attempts (lib/moment-log.ts), so nothing else is saved.
  *
  * Solved without help, a moment returns after 1, 3, 7 and 21 days and is then
- * mastered. A miss or a hint starts that over.
+ * mastered. A missed one waits 3 days before a solve counts again, like the
+ * puzzles in the sets: trying it earlier is practice, and starts the 3 days over.
  */
 
 import type { Attempt } from "@/lib/moment-log";
 import { momentId, type CheckedGame } from "@/lib/moment-store";
 import { drop, type Kind, type Moment } from "@/lib/moments";
-import { REVIEW_DAYS } from "@/lib/woodpecker";
+import { MISSED_WAIT_DAYS, REVIEW_DAYS } from "@/lib/woodpecker";
 
 export interface Item {
   id: string;
@@ -23,8 +24,12 @@ export const itemsOf = (games: CheckedGame[]): Item[] =>
 // ── Schedule ────────────────────────────────────────────────────────────────
 
 export interface Standing {
-  /** Reviews passed. -1 while the last attempt was a miss. */
+  /** The review it is waiting for, as an index into REVIEW_DAYS. */
   stage: number;
+  /** How often it was missed, not counting tries before the wait was over. */
+  misses: number;
+  /** Missed, and not solved after the wait since. */
+  missed: boolean;
   /** When it is back. null once mastered. */
   dueAt: number | null;
   lastAt: number;
@@ -39,13 +44,20 @@ function dayAfter(at: number, days: number): number {
 export function standings(log: Attempt[]): Map<string, Standing> {
   const out = new Map<string, Standing>();
   for (const [at, id, clean] of [...log].sort((a, b) => a[0] - b[0])) {
-    const s = out.get(id) ?? { stage: -1, dueAt: at, lastAt: at };
+    const s = out.get(id) ?? { stage: -1, misses: 0, missed: false, dueAt: at, lastAt: at };
     out.set(id, s);
+    const early = s.missed && at < s.dueAt!;
     s.lastAt = at;
-    if (!clean) { s.stage = -1; s.dueAt = at; continue; }
+    if (early || !clean) {
+      if (!early) { s.missed = true; s.misses++; }
+      s.stage = REVIEW_DAYS.indexOf(MISSED_WAIT_DAYS);
+      s.dueAt = dayAfter(at, MISSED_WAIT_DAYS);
+      continue;
+    }
     // Solving it again before it is due is fine, but proves nothing new.
     if (s.dueAt === null || at < s.dueAt) continue;
     s.stage++;
+    s.missed = false;
     s.dueAt = s.stage < REVIEW_DAYS.length ? dayAfter(at, REVIEW_DAYS[s.stage]) : null;
   }
   return out;
@@ -90,10 +102,6 @@ export function countKinds(items: Item[]): KindCount[] {
 // ── A session ───────────────────────────────────────────────────────────────
 
 export const SESSION_SIZE = 10;
-/** Other moments before a missed one returns: long enough to have to find it again. */
-const REPEAT_AFTER = 3;
-/** Then it waits for the next session. It stays due. */
-const MAX_TRIES = 4;
 
 /** What is due, longest overdue first, then new ones, the biggest swings first and slips last. */
 export function pickSession(items: Item[], log: Attempt[], now = Date.now(), size = SESSION_SIZE): string[] {
@@ -107,27 +115,19 @@ export function pickSession(items: Item[], log: Attempt[], now = Date.now(), siz
 
 export interface Session {
   size: number;
-  /** Still to be served for the first time. */
+  /** Still to be served. */
   queue: string[];
-  /** Missed here. Each returns once `turn` has reached `from`. */
-  again: Array<{ id: string; from: number; tries: number }>;
-  turn: number;
-  /** The first result of each. */
+  /** The result of each. */
   first: Array<{ id: string; clean: boolean }>;
 }
 
-export const newSession = (ids: string[]): Session => ({ size: ids.length, queue: ids, again: [], turn: 0, first: [] });
+export const newSession = (ids: string[]): Session => ({ size: ids.length, queue: ids, first: [] });
 
 /** The next moment, or null when the session is over. */
 export function nextInSession(s: Session): string | null {
-  return s.again.find((a) => a.from <= s.turn)?.id ?? s.queue[0] ?? s.again[0]?.id ?? null;
+  return s.queue[0] ?? null;
 }
 
 export function afterAttempt(s: Session, id: string, clean: boolean): Session {
-  const turn = s.turn + 1;
-  const tries = (s.again.find((a) => a.id === id)?.tries ?? 0) + 1;
-  const again = s.again.filter((a) => a.id !== id);
-  if (!clean && tries < MAX_TRIES) again.push({ id, from: turn + REPEAT_AFTER, tries });
-  const first = s.first.some((f) => f.id === id) ? s.first : [...s.first, { id, clean }];
-  return { ...s, turn, again, first, queue: s.queue.filter((q) => q !== id) };
+  return { ...s, first: [...s.first, { id, clean }], queue: s.queue.filter((q) => q !== id) };
 }

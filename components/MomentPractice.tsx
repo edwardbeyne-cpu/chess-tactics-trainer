@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ChessBoard from "@/components/ChessBoard";
+import { inDays, times } from "@/components/MissedCard";
 import StockfishAnalysis from "@/components/StockfishAnalysis";
 import { Stopwatch } from "@/components/Stopwatch";
 import { TacticBoard, useBoardSize } from "@/components/TacticBoard";
@@ -14,6 +15,7 @@ import {
 import { loadAttempts, recordAttempt } from "@/lib/moment-log";
 import { gameUrl, type CheckedGame } from "@/lib/moment-store";
 import { after, inWords, type Kind, type Moment } from "@/lib/moments";
+import { MISSED_WAIT_DAYS } from "@/lib/woodpecker";
 
 export const CARD: React.CSSProperties = {
   backgroundColor: "#13132b", border: "1px solid #2e3a5c", borderRadius: "12px", padding: "1rem 1.1rem",
@@ -61,15 +63,15 @@ export function gameDate(game: CheckedGame): string {
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric", ...(thisYear ? {} : { year: "numeric" }) });
 }
 
-export const inDays = (n: number) => (n <= 0 ? "today" : n === 1 ? "tomorrow" : `in ${n} days`);
-
 /** Just the move, without its number. */
 export const moveName = (fen: string, uci: string) => inWords(fen, [uci]).replace(/^\d+\.+\s*/, "");
 
 // ── Session ─────────────────────────────────────────────────────────────────
 
-export function MomentPractice({ items, title, onAgain, onExit }: {
+export function MomentPractice({ items, title, study = false, onAgain, onExit }: {
   items: Item[]; title: string;
+  /** Missed ones that still wait: everything here is practice. */
+  study?: boolean;
   /** Starts another session, if there is more to practice. */
   onAgain: (() => void) | null;
   onExit: () => void;
@@ -99,13 +101,16 @@ export function MomentPractice({ items, title, onAgain, onExit }: {
 
   /** Saves the first result of a moment. Says when it is back. */
   const record = useCallback((id: string, clean: boolean, ms: number): string => {
+    const before = standings(loadAttempts()).get(id);
     const saved = recordAttempt(id, clean, ms);
-    const next = afterAttempt(session, id, clean);
     setSaveFailed(!saved);
-    setSession(next);
-    if (!clean) return next.again.some((a) => a.id === id) ? "Back later in this session." : "Back in your next session.";
-    const standing = saved ? standings(loadAttempts()).get(id) : undefined;
-    return !standing ? "" : standing.dueAt === null ? "Mastered." : `Back ${inDays(daysUntil(standing.dueAt))}.`;
+    setSession(afterAttempt(session, id, clean));
+    const now = saved ? standings(loadAttempts()).get(id) : undefined;
+    if (!now) return "";
+    if (now.dueAt === null) return "Mastered.";
+    const back = inDays(daysUntil(now.dueAt));
+    if (now.missed) return clean ? `It counts once you solve it ${back}.` : `Try it ${before?.missed && before.misses === now.misses ? "for real" : "again"} ${back}.`;
+    return before?.missed ? `You got it back, after missing it ${times(now.misses)}. Next review ${back}.` : `Back ${back}.`;
   }, [session]);
 
   const item = current === null ? null : byId.get(current) ?? null;
@@ -124,20 +129,20 @@ export function MomentPractice({ items, title, onAgain, onExit }: {
           key={served} item={item} session={session} title={title} check={check} onResult={record}
           onNext={() => serve(session)}
         />
-      ) : item ? null : <Finished session={session} onAgain={onAgain} onExit={onExit} />}
+      ) : item ? null : <Finished session={session} study={study} onAgain={onAgain} onExit={onExit} />}
     </div>
   );
 }
 
-function Finished({ session, onAgain, onExit }: { session: Session; onAgain: (() => void) | null; onExit: () => void }) {
+function Finished({ session, study, onAgain, onExit }: { session: Session; study: boolean; onAgain: (() => void) | null; onExit: () => void }) {
   const clean = session.first.filter((f) => f.clean).length;
   const total = session.first.length;
   return (
     <div style={{ ...CARD, backgroundColor: "#0d2218", borderColor: "#4ade80", padding: "1.4rem" }}>
-      <h1 style={{ ...H1, color: "#4ade80" }}>Session done</h1>
+      <h1 style={{ ...H1, color: "#4ade80" }}>{study ? "Done studying" : "Session done"}</h1>
       <p style={{ ...TEXT, color: "#cbd5e1", marginBottom: "1.1rem" }}>
-        {total === 0 ? "Nothing was solved this time."
-          : `${clean} of ${total} right on the first try.${clean < total ? " The ones you missed keep coming back until you have them." : ""}`}
+        {study ? `Leave ${total === 1 ? "it" : "them"} alone for ${MISSED_WAIT_DAYS} days, and then try ${total === 1 ? "it" : "them"} for real.`
+          : `${clean} of ${total} right on the first try.${clean < total ? ` The ${total - clean === 1 ? "one" : total - clean} you missed ${total - clean === 1 ? "is" : "are"} on your Missed list, to study and to try again ${inDays(MISSED_WAIT_DAYS)}.` : ""}`}
       </p>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
         {onAgain && <button style={PRIMARY} onClick={onAgain}>Practice more</button>}
@@ -158,8 +163,6 @@ function Playing({ item, session, title, check, onResult, onNext }: {
   onResult: (id: string, clean: boolean, ms: number) => string; onNext: () => void;
 }) {
   const m = item.moment;
-  // Both stay as they were when the moment was served; the result changes `session`.
-  const [repeat] = useState(() => session.first.some((f) => f.id === item.id));
   const [number] = useState(() => session.first.length + 1);
   const [afterMove] = useState(() => after(m.fen, m.played));
   const [step, setStep] = useState<Step>(m.punish && afterMove ? "punish" : "move");
@@ -223,9 +226,8 @@ function Playing({ item, session, title, check, onResult, onNext }: {
       setStoppedAt(Date.now());
       const first = !scored.current;
       const back = score(clean);
-      const again = session.again.some((a) => a.id === item.id) ? "this session" : "your next session";
       setMessage(clean
-        ? { tone: "good", text: first ? `Right. ${back}`.trim() : `That's it. You'll see it again in ${again}.` }
+        ? { tone: "good", text: first ? `Right. ${back}`.trim() : missed ? `That's it. It counts once you solve it ${inDays(MISSED_WAIT_DAYS)}.` : "That's it." }
         : { tone: "bad", text: `That's the move, with a hint. ${back}`.trim() });
       answerSoon();
     }
@@ -278,8 +280,8 @@ function Playing({ item, session, title, check, onResult, onNext }: {
       <div style={{ ...CARD, padding: "0.8rem 0 1rem" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.6rem", padding: "0 0.9rem 0.6rem" }}>
           <div style={{ minWidth: 0 }}>
-            <div style={{ color: repeat ? "#fbbf24" : "#e2e8f0", fontWeight: 800, fontSize: "0.98rem" }}>
-              {title} · {repeat ? "once more" : `${Math.min(number, session.size)} of ${session.size}`}
+            <div style={{ color: "#e2e8f0", fontWeight: 800, fontSize: "0.98rem" }}>
+              {title} · {number} of {session.size}
               {m.punish && step !== "answer" && <span style={{ color: "#94a3b8", fontWeight: 600 }}> · question {step === "punish" ? 1 : 2} of 2</span>}
             </div>
             <div aria-live="polite" style={{
