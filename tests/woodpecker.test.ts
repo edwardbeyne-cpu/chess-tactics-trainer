@@ -528,7 +528,13 @@ describe("months of random training", () => {
       }
     }
     expect(wp.learnedCount(saved)).toBeGreaterThan(50);
-  });
+    // Whatever is in "Missed" has a date, or still comes round in the block being worked on.
+    for (const m of wp.missedPuzzles(saved, "speed")) {
+      const set = saved.sets.find((s) => s.id === m.setId)!;
+      if (m.dueAt === null) expect([set.completedAt, wp.isMastered(set.puzzles[m.index], "under10s")]).toEqual([null, false]);
+    }
+    expect(wp.gotBackCount(saved, "speed")).toBeGreaterThan(50);
+  }, 30_000);
 });
 
 describe("saved data", () => {
