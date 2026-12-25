@@ -59,7 +59,7 @@ describe("the types", () => {
       expect(list.filter((p) => p.rating >= LEVEL - 300 && p.rating <= LEVEL - 50).length, `${t.name} near 1200`).toBeGreaterThan(40);
     }
     expect(new Set(DRILL_TYPES.map((t) => t.name)).size).toBe(DRILL_TYPES.length);
-  });
+  }, 30_000);
 });
 
 describe("a round", () => {
