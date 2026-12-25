@@ -138,15 +138,11 @@ describe("spaced repetition", () => {
     expect(wp.dueReviews(store, "speed")).toHaveLength(0);
   });
 
-  it.each([
-    ["missed", { correct: false }],
-    ["solved with a hint", { correct: false, usedHint: true }],
-    ["solved too slowly", { solveTimeMs: SLOW }],
-  ])("sends a review back to practice when %s", async (_, how) => {
+  it("sends a review back to practice when solved too slowly", async () => {
     const { set, attempt } = await newSet();
     attempt(0);
     passDays(1);
-    const out = attempt(0, how);
+    const out = attempt(0, { solveTimeMs: SLOW });
     expect(out.status).not.toBe("mastered");
     expect(out.nextReviewDays).toBeNull();
     expect(wp.nextIndex(set, 0)).toBe(0);
@@ -159,7 +155,7 @@ describe("spaced repetition", () => {
     expect(attempt(0, { solveTimeMs: SLOW })).toMatchObject({ status: "mastered", nextReviewDays: 1 });
   });
 
-  it("keeps reviewing a finished set, and a slip there returns the next day", async () => {
+  it("keeps reviewing a finished set, and a slip there returns another day", async () => {
     const { store, set, attempt, masterBlock } = await newSet();
     [0, 1, 2, 3].forEach(masterBlock);
     const second = await wp.generateSet(store, "speed");
@@ -167,9 +163,14 @@ describe("spaced repetition", () => {
     passDays(1);
     expect(wp.dueReviews(store, "speed")).toHaveLength(200);
     attempt(7, { correct: false });
-    expect(wp.dueReviews(store, "speed").some((r) => r.index === 7)).toBe(false);
+    attempt(8, { solveTimeMs: SLOW });
+    const due = () => wp.dueReviews(store, "speed").map((r) => r.index).filter((i) => i === 7 || i === 8);
+    expect(due()).toEqual([]);
     passDays(1);
-    expect(wp.dueReviews(store, "speed").some((r) => r.index === 7)).toBe(true);
+    expect(due()).toEqual([8]);
+    passDays(2);
+    expect(due().sort()).toEqual([7, 8]);
+    expect(set.completedAt).not.toBeNull();
   });
 
   it("counts upcoming reviews by day", async () => {
@@ -178,6 +179,121 @@ describe("spaced repetition", () => {
     expect(wp.reviewForecast(store, 3)).toEqual([0, 12, 0]);
     passDays(2);
     expect(wp.reviewForecast(store, 3)).toEqual([12, 0, 0]);
+  });
+});
+
+describe("missed puzzles", () => {
+  const missed = (store: wp.WoodpeckerStore) => wp.missedPuzzles(store, "speed").map((m) => [m.index, m.misses, m.dueAt === null ? null : wp.daysUntil(m.dueAt)]);
+
+  it("come round in their block until mastered, and are then tried again after 3 days", async () => {
+    const { store, set, attempt } = await newSet();
+    expect(attempt(0, { correct: false })).toMatchObject({ nextReviewDays: null, misses: 1, inMissed: true });
+    attempt(0, { isRetry: true }); // straight after: counts for nothing
+    attempt(0, { correct: false, usedHint: true });
+    attempt(1);
+    expect(missed(store)).toEqual([[0, 2, null]]);
+    expect(wp.nextIndex(set, 0)).toBe(0);
+    expect(attempt(0)).toMatchObject({ newlyMastered: true, nextReviewDays: 3, misses: 2, inMissed: true });
+    expect(missed(store)).toEqual([[0, 2, 3]]);
+    passDays(1);
+    expect(wp.dueReviews(store, "speed").map((r) => r.index)).toEqual([1]);
+    expect(wp.nextMissed(store, "speed")).toBeNull();
+    passDays(2);
+    expect(wp.nextMissed(store, "speed")).toEqual({ setId: set.id, index: 0, mode: "review" });
+    expect(attempt(0)).toMatchObject({ gotBack: true, inMissed: false, nextReviewDays: 7, misses: 2 });
+    expect(missed(store)).toEqual([]);
+    expect(wp.gotBackCount(store, "speed")).toBe(1);
+  });
+
+  it.each([["missed", {}], ["solved with a hint", { usedHint: true }]])("wait 3 more days when %s again, as often as it takes", async (_, how) => {
+    const { store, set, attempt } = await newSet();
+    attempt(0);
+    for (const misses of [1, 2, 3]) {
+      passDays(misses === 1 ? 1 : 3);
+      expect(attempt(0, { correct: false, ...how })).toMatchObject({ wasReview: true, nextReviewDays: 3, misses, inMissed: true, status: "missed" });
+      expect(wp.nextUp(store, set)).toMatchObject({ index: 1, mode: "practice" }); // not straight back
+    }
+    passDays(3);
+    expect(attempt(0)).toMatchObject({ gotBack: true, status: "mastered", nextReviewDays: 7 });
+    // One that got back and is missed much later is in there again.
+    passDays(7);
+    expect(attempt(0, { correct: false, ...how })).toMatchObject({ inMissed: true, misses: 4, nextReviewDays: 3 });
+  });
+
+  it("stay until their date when tried early, right or wrong", async () => {
+    const { store, attempt } = await newSet();
+    attempt(0);
+    passDays(1);
+    attempt(0, { correct: false });
+    passDays(1);
+    expect(attempt(0, { solveTimeMs: SLOW })).toMatchObject({ early: true, status: "missed", nextReviewDays: 2, inMissed: true });
+    expect(attempt(0)).toMatchObject({ early: true, status: "mastered", nextReviewDays: 2, inMissed: true, gotBack: false });
+    expect(attempt(0, { correct: false })).toMatchObject({ early: true, status: "missed", nextReviewDays: 3, misses: 2 });
+    passDays(3);
+    expect(wp.nextMissed(store, "speed")).toMatchObject({ index: 0 });
+  });
+
+  it("go back to practice when right but slow, and then wait again", async () => {
+    const { set, attempt } = await newSet();
+    attempt(0, { correct: false });
+    attempt(0);
+    passDays(3);
+    expect(attempt(0, { solveTimeMs: SLOW })).toMatchObject({ gotBack: false, inMissed: true, nextReviewDays: null, misses: 1 });
+    expect(wp.nextIndex(set, 0)).toBe(0);
+    expect(attempt(0)).toMatchObject({ nextReviewDays: 3 });
+  });
+
+  it("don't hold up the next block, nor the end of the set", async () => {
+    const { store, set, attempt, masterBlock } = await newSet();
+    for (let i = 0; i < 49; i++) attempt(i);
+    passDays(1);
+    attempt(5, { correct: false });
+    expect(attempt(49).unlockedBlock).toBe(2);
+    expect(wp.summarize(set, wp.blockPuzzles(set, 0))).toMatchObject({ mastered: 49, missed: 1 });
+    [1, 2].forEach(masterBlock);
+    expect(masterBlock(3).setComplete).toBe(true);
+    expect(wp.loadStore().sets.find((s) => s.id === set.id)!.completedAt).not.toBeNull();
+    expect(missed(store)).toEqual([[5, 1, 3]]);
+  });
+
+  it("are listed soonest first, then the most missed, and only for this kind of session", async () => {
+    const { store, attempt } = await newSet();
+    const calculation = wp.defaultSet(store, "calculation")!;
+    wp.recordAttempt(store, { setId: calculation.id, index: 3, correct: false, usedHint: false, isRetry: false, solveTimeMs: FAST });
+    attempt(0, { correct: false }); attempt(0);
+    passDays(1);
+    for (const i of [1, 2, 2]) attempt(i, { correct: false });
+    attempt(1); attempt(2);
+    attempt(3, { correct: false });
+    expect(missed(store)).toEqual([[0, 1, 2], [2, 2, 3], [1, 1, 3], [3, 1, null]]);
+    expect(wp.missedPuzzles(store, "calculation").map((m) => m.index)).toEqual([3]);
+  });
+
+  it("from before this area existed wait 3 days from their last attempt", async () => {
+    const { store, set, attempt } = await newSet();
+    attempt(0, { correct: false }); attempt(0);
+    attempt(1);
+    // The way the app used to save them: due tomorrow, like all the others.
+    const p = set.puzzles[0];
+    p.reviewStage = 0;
+    p.dueAt = set.puzzles[1].dueAt;
+    wp.saveStore(store);
+    const again = wp.loadStore();
+    expect(missed(again)).toEqual([[0, 1, 3]]);
+    expect(wp.daysUntil(again.sets.find((s) => s.id === set.id)!.puzzles[1].dueAt!)).toBe(1);
+    const saved = storage.getItem("ctt_woodpecker");
+    wp.loadStore();
+    expect(storage.getItem("ctt_woodpecker")).toBe(saved); // settled after one time
+  });
+
+  it("keep waiting when the time limit is changed", async () => {
+    const { store, set, attempt } = await newSet();
+    attempt(0);
+    passDays(1);
+    attempt(0, { correct: false });
+    wp.setMasteryRule(store, set.id, "anySolve");
+    wp.setMasteryRule(store, set.id, "under10s");
+    expect(missed(store)).toEqual([[0, 1, 3]]);
   });
 });
 
@@ -341,6 +457,21 @@ describe("the player's level", () => {
     rapid(1257);
     wp.keepDifficulty(store, set.id);
     expect(wp.levelOffer(wp.loadStore().sets.find((s) => s.id === set.id)!)).toBeNull();
+  });
+
+  it("offers it again when the harder puzzles are too easy as well", async () => {
+    appRating(1050, 0);
+    const { store, set, attempt } = await newSet(); // 800 to 1200
+    rapid(1257);
+    await wp.shiftDifficulty(store, set.id, 50);
+    passDays(1);
+    for (let i = 0; i < 14; i++) attempt(i);
+    const now = () => wp.levelOffer(store.sets.find((s) => s.id === set.id)!);
+    expect(now()).toBeNull();
+    attempt(14);
+    expect(now()).toMatchObject({ floor: 1100, ceiling: 1500, untried: 185 });
+    wp.keepDifficulty(store, set.id);
+    expect(now()).toBeNull();
   });
 });
 
