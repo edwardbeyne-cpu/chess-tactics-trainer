@@ -354,7 +354,7 @@ describe("missed puzzles", () => {
     expect(missed(wp.loadStore())).toEqual([[3, 0, 0], [4, 0, 0]]);
   });
 
-  it("from before this list existed get their wait, and what was mastered stays so", async () => {
+  it("from before this list existed get their wait, also when they were mastered right after the miss", async () => {
     const { store, set, attempt } = await newSet();
     for (let i = 0; i < 50; i++) attempt(i);
     const [mastered, cycling, slow] = [set.puzzles[0], set.puzzles[50], set.puzzles[51]];
@@ -367,7 +367,7 @@ describe("missed puzzles", () => {
     const again = wp.loadStore();
     expect(missed(again)).toEqual([[0, 2, 2], [50, 1, 2], [51, 1, 2]]);
     const now = again.sets.find((s) => s.id === set.id)!;
-    expect(wp.summarize(now)).toMatchObject({ mastered: 50, missed: 1, fast: 1 });
+    expect(wp.summarize(now)).toMatchObject({ mastered: 49, missed: 3, fresh: 148 }); // each one counted once
     expect([now.puzzles[0].masteredAt, wp.unlockedBlocks(now), wp.nextIndex(now)]).toEqual([mastered.masteredAt, 2, 52]);
     const saved = storage.getItem("ctt_woodpecker");
     wp.loadStore();
@@ -389,7 +389,7 @@ describe("missed puzzles", () => {
     expect(wp.recordAttempt(again, { setId: set.id, index: 0, correct: true, usedHint: false, isRetry: false, solveTimeMs: FAST })).toMatchObject({ gotBack: true, status: "mastered" });
   });
 
-  it("keep their result when a time limit is set and taken away again", async () => {
+  it("keep their time when a limit is set and taken away again", async () => {
     const { store, set, attempt } = await newSet();
     wp.setMasteryRule(store, set.id, "anySolve");
     attempt(0, { correct: false });
@@ -399,7 +399,9 @@ describe("missed puzzles", () => {
     expect(wp.puzzleStatus(set.puzzles[0], "under10s")).not.toBe("mastered");
     wp.setMasteryRule(store, set.id, "anySolve");
     expect(set.puzzles[0]).toMatchObject({ bestTimeMs: 45_000 });
-    expect(wp.summarize(set).mastered).toBe(1);
+    expect(missed(store)).toEqual([[0, 1, 3]]); // once more, and it counts again
+    passDays(3);
+    expect(attempt(0, { solveTimeMs: 45_000 })).toMatchObject({ status: "mastered", gotBack: true });
   });
 
   it("are ready on the same day the list says so, also in another time zone", async () => {
@@ -794,6 +796,10 @@ describe("months of random training", () => {
       }
     }
     expect(wp.learnedCount(saved)).toBeGreaterThan(50);
+    for (const s of saved.sets) {
+      const { mastered, fresh, total } = wp.summarize(s);
+      expect(mastered + fresh + s.puzzles.filter((p) => wp.inMissed(p, wp.setRule(s))).length).toBe(total);
+    }
     for (const s of saved.sets) for (const p of s.puzzles) if (wp.inMissed(p, wp.setRule(s))) expect(p.dueAt).toBeGreaterThan(0);
     expect(wp.gotBackCount(saved, "speed")).toBeGreaterThan(50);
   }, 30_000);
