@@ -24,6 +24,8 @@ export interface StudyItem {
   misses: number;
   /** Never missed, but too slow: how long it took. */
   slow?: string;
+  /** Says what went wrong, instead of the two above. */
+  was?: string;
   /** The last wrong try, up to and including the wrong move. */
   tried?: string[];
 }
@@ -50,8 +52,10 @@ function wrongMove(fen: string, tried: string[] | undefined): string | null {
   }
 }
 
-export default function StudyMissed({ items, onSeen, onDone }: {
+export default function StudyMissed({ items, note = `Nothing here counts. Each puzzle you study rests for ${MISSED_WAIT_DAYS} days, and then you can try it for real.`, onSeen, onDone }: {
   items: StudyItem[];
+  /** Below the board: what studying does. */
+  note?: string;
   /** Called for every puzzle that is shown: from then on it has to wait again. */
   onSeen: (item: StudyItem) => void;
   onDone: (studied: number) => void;
@@ -84,7 +88,7 @@ export default function StudyMissed({ items, onSeen, onDone }: {
       </button>
       <Item key={item.key} item={item} place={`${at + 1} of ${items.length}`} last={at === items.length - 1} settled={settled} onBack={at > 0 ? () => go(at - 1) : null} onNext={() => go(at + 1)} />
       <p style={{ color: "#94a3b8", fontSize: "0.86rem", lineHeight: 1.5, margin: 0 }}>
-        Nothing here counts. Each puzzle you study rests for {MISSED_WAIT_DAYS} days, and then you can try it for real.
+        {note}
       </p>
     </div>
   );
@@ -109,7 +113,7 @@ function Item({ item, place, last, settled, onBack, onNext }: {
           <div style={{ minWidth: 0, flex: "1 1 200px" }}>
             <div style={{ color: "#93c5fd", fontWeight: 800, fontSize: "0.98rem" }}>Study · {place}</div>
             <div aria-live="polite" style={{ fontSize: "0.86rem", fontWeight: message ? 600 : 400, lineHeight: 1.4, color: message ? (message.good ? "#4ade80" : "#fca5a5") : "#94a3b8" }}>
-              {message?.text ?? `${item.label}, ${item.slow ? `right, but it took ${item.slow}` : `missed ${times(item.misses)}`}.${before ? ` You ${reply ? `expected ${before}, and there was a better defense` : item.slow ? `tried ${before} later, and that is wrong` : `played ${before}`}.` : ""}`}
+              {message?.text ?? `${item.label}, ${item.was ? item.was : item.slow ? `right, but it took ${item.slow}` : `missed ${times(item.misses)}`}.${before ? ` You ${reply ? `expected ${before}, and there was a better defense` : item.slow ? `tried ${before} later, and that is wrong` : `played ${before}`}.` : ""}`}
             </div>
           </div>
           <div style={{ display: "flex", gap: "0.5rem", flexShrink: 0 }}>

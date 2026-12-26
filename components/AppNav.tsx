@@ -64,7 +64,7 @@ export default function AppNav() {
 
       <div className="nav-items" style={{ display: "flex", gap: "0.1rem", flex: 1, overflowX: "auto", scrollbarWidth: "none" }}>
         {mainNavItems.map((item) => {
-          const isActive = pathname === item.href;
+          const isActive = pathname === item.href || (item.href === "/app/training" && pathname === "/app/speedrun");
           return (
             <Link
               key={item.href}

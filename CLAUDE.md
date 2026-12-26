@@ -38,6 +38,7 @@ lib/game-analysis.ts   checks every move of the last 50 games with Stockfish
 lib/woodpecker.ts      sets, blocks, reviews, difficulty: all training rules live here
 lib/line.ts            Calculation: entering a whole line in the head, judging it, the unfinished line (no React; the engine is handed in)
 lib/stockfish-client.ts StockfishClient (batch) and LiveEngine (study panel)
+lib/speedrun.ts        Speedrun: a run through a whole mastered set, its breaks, and the records
 lib/drills.ts          drill types, recommendation, rounds; lib/drill-log.ts keeps every drill attempt
 lib/defend.ts          Defend: positions, rounds, judging a move, and what the summary says
 lib/moments.ts         My Games: which moves swung a game, what kind of mistake, which moves are right (no engine, no storage)
@@ -54,6 +55,7 @@ lib/home-address.ts    moves progress from www to the bare domain, once
 infra/aws/             the AWS stack and its runbook; scripts/deploy-aws.sh deploys it
 
 /app/training          WoodpeckerTrainer → TacticBoard (speed), LinePractice (calculation), StockfishAnalysis (study panel)
+/app/speedrun          Speedrun: a mastered set in one go, for Diamond (linked from Training)
 /app/drills            Drills: one tactic at a time, recommended from games and sets
 /app/defend            Defend → DefendPractice: see what the opponent threatens, and don't blunder
 /app/my-games          MyGames → MomentPractice: the player's own mistakes, redone until mastered
@@ -91,6 +93,13 @@ Extra tools (Threat Detection, Custom Puzzles, Tools, Dashboard) are off the men
 - New sets run from 150 to 450 above the level, easier to harder. The first five lines are short; after that about one in four has seven moves or more, or the player would know when to stop. Sets from before (400 to 700) stay as they are; `gentlerOffer()` asks once whether to swap the untried puzzles while 10 or fewer were tried.
 - `tests/fixtures/lines.json` has real puzzles with the engine's answers.
 
+## Speedrun
+- Optional, for a set that is complete: all of it in one go, in a new order, each puzzle under 10 seconds, no help. Perfect is 💎 Diamond. The next set never waits for it, and earlier sets stay open for it.
+- A run changes nothing in the set or its reviews. The first slip stops the run once, to go on for the score or start over.
+- A finished run is one line in the drill log under the type `speedrun` (set id, score as the rating, clean = perfect), so it syncs without a change on the server. The run that is going on is `ctt_speedrun`, on this device only.
+- A pause comes after the puzzle on the board and may last an hour. Leaving with a puzzle on the board costs that puzzle.
+- `TacticBoard` with `bare` is only the board: no hint, no study, no scan, no arrows, whatever the settings say.
+
 ## Drills
 - Separate from the sets: drill attempts never change a set, a review or the puzzle level. Drills skip puzzles that are in a set, and new sets skip puzzles that were drilled.
 - Only the attempts are stored (`ctt_drills`). Ratings, accuracy and what to repeat are worked out from them.
@@ -99,7 +108,7 @@ Extra tools (Threat Detection, Custom Puzzles, Tools, Dashboard) are off the men
 ## Defend
 - Two exercises. "Stop the threat": play the move the opponent threatens, then a move that stops it. "What's going on here?": half threats, a quarter wins, a quarter quiet; say which, then play. The kinds must look the same until the first answer: no rating, theme or last move, and no position in check. Material gives them away too (Lichess has hardly any wins for a side that is ahead), so this exercise mostly draws threats with level material (`LEVEL_FIRST`).
 - The positions are Lichess puzzles one move earlier, from the side that went wrong. `public/defend/*.json` has the rows (types in `Rows` in `lib/defend.ts`), made by `scripts/build-defend.mjs`.
-- Results go into the drill log under the types `defend` and `whatsGoingOn`, so rating, accuracy, the Missed list and its 3 days come out of `drillStats()`, and they sync. The Drills page must leave these two out. The log only knows whether everything was right, not which question went wrong.
+- Results go into the drill log under the types `defend` and `whatsGoingOn`, so rating, accuracy, the Missed list and its 3 days come out of `drillStats()`, and they sync. The Drills page must leave these two and `speedrun` out. The log only knows whether everything was right, not which question went wrong.
 - A move holds when it costs less than 10 points of win chance. Another threat counts when it does two thirds of the damage. The engine checks every unlisted move before it is called wrong. Without an engine the list decides, and a quiet move is let through.
 - About half of the wrong moves stop the threat and lose to something else. Only say "doesn't stop it" when the reply is the threat (`failure()`).
 - The summary comes after every position, right or wrong, and waits for "Next". A round has the address `/app/defend?round=<exercise>`; after a reload the overview is back.

@@ -11,6 +11,8 @@ import type { GamePhase, StoredGameAnalysis } from "@/lib/game-analysis";
 import { getAvatar, getRatings, getUsername, saveLatestRatings, type PlatformRatings } from "@/lib/profile";
 import { dayNumber, type TimeClass } from "@/lib/rating-history";
 import { getTacticsRatingData, type TacticsRatingData } from "@/lib/storage";
+import { loadDrills } from "@/lib/drill-log";
+import { runRecords } from "@/lib/speedrun";
 import { sync } from "@/lib/sync/client";
 import { SYNC_ENABLED } from "@/lib/sync/link";
 import {
@@ -129,13 +131,14 @@ function Training({ store }: { store: WoodpeckerStore }) {
   const forecast = reviewForecast(store, FORECAST_DAYS);
   const peak = Math.max(1, ...forecast);
   const finished = setsOfKind(store, "speed").filter((s) => s.completedAt).length;
+  const diamonds = [...runRecords(loadDrills()).values()].filter((r) => r.diamond).length;
   const today = new Date();
   return (
     <div style={CARD}>
       <h2 style={H2}>Set {set.setNumber}</h2>
       <p style={{ ...MUTED, margin: "0 0 0.8rem" }}>
         <strong style={{ color: "#4ade80" }}>{sum.mastered}</strong> of {sum.total} mastered, {learnedCount(store)} learned for good
-        {finished > 0 ? `, ${finished} ${finished === 1 ? "set" : "sets"} completed` : ""}.
+        {finished > 0 ? `, ${finished} ${finished === 1 ? "set" : "sets"} completed` : ""}{diamonds > 0 ? `, ${diamonds} with 💎 Diamond` : ""}.
       </p>
       <div style={{ display: "grid", gridTemplateColumns: `repeat(${blockCount(set)}, 1fr)`, gap: "0.5rem" }}>
         {Array.from({ length: blockCount(set) }, (_, b) => {

@@ -391,6 +391,8 @@ export interface TacticBoardProps {
   typing?: boolean;
   /** On phones, between the board and the buttons. */
   below?: React.ReactNode;
+  /** Nothing but the board: no help, no countdown, no scan, whatever the settings say. */
+  bare?: boolean;
   /** Hint and Study wait this long after the board came up. A second tap on what was there before must not count as asking for help. */
   helpAfterMs?: number;
 }
@@ -425,7 +427,7 @@ function TypeMove({ fen, onMove }: { fen: string; onMove: (from: string, to: str
 export function TacticBoard({
   puzzleData, ratingLabel, onResult, onAdvance, onRetry, onCctUnlocked, showAnalysis = false, onAnalyzeClick, quiet = false,
   accept, checkMove, prompt, arrivedBy, nextLabel = "Next Puzzle", untimed = false, orientation: bottom, arrows, typing = false,
-  below, helpAfterMs = 0,
+  below, helpAfterMs = 0, bare = false,
 }: TacticBoardProps) {
   const [fen, setFen] = useState(puzzleData.fen);
   const [moveIndex, setMoveIndex] = useState(0);
@@ -454,7 +456,7 @@ export function TacticBoard({
   const [puzzleSettings, setPuzzleSettings] = useState<PuzzleSettings>(() => loadPuzzleSettings());
 
   // Timer state - mirrors Drill Tactics implementation
-  const timerLimit = !untimed && puzzleSettings.timeLimit > 0 ? puzzleSettings.timeLimit : 0;
+  const timerLimit = !untimed && !bare && puzzleSettings.timeLimit > 0 ? puzzleSettings.timeLimit : 0;
   const [timeLeft, setTimeLeft] = useState(timerLimit);
   const [timerActive, setTimerActive] = useState(timerLimit > 0);
   const timerColor = timerLimit > 0
@@ -462,7 +464,7 @@ export function TacticBoard({
     : "#4ade80";
 
   // CCT Mode - Checks, Captures, Threats
-  const [cctMode] = useState<CCTMode>(() => getCCTMode());
+  const [cctMode] = useState<CCTMode>(() => (bare ? "off" : getCCTMode()));
   const [cctChecked, setCctChecked] = useState({ checks: false, captures: false, threats: false });
   const [cctUnlocked, setCctUnlocked] = useState(false);
   const [cctNudge, setCctNudge] = useState(false);
@@ -484,7 +486,7 @@ export function TacticBoard({
   // Candidate Move gate (Phase 3): user must mark ≥2 candidate squares before moving
   // Marking needs a right-click, so on touch screens the gate would lock the board.
   const canRightClick = typeof window !== "undefined" && window.matchMedia("(hover: hover) and (pointer: fine)").matches;
-  const candidateGateActive = puzzleSettings.candidateMoveGate && canRightClick
+  const candidateGateActive = !bare && puzzleSettings.candidateMoveGate && canRightClick
     && (puzzleData.rating ?? 0) >= puzzleSettings.candidateMinRating;
   const [candidatesMarked, setCandidatesMarked] = useState<string[]>([]);
   const [candidateNudge, setCandidateNudge] = useState(false);
@@ -782,7 +784,7 @@ export function TacticBoard({
     <div style={{ display: "flex", flexDirection: isDesktop ? "row" : "column", alignItems: isDesktop ? "flex-start" : "center", justifyContent: "center", gap: "1rem", overflow: "hidden", width: "100%" }}>
 
       {/* LEFT COLUMN: CCT + info (desktop only) */}
-      {isDesktop && (
+      {isDesktop && !bare && (
         <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", width: "220px", flexShrink: 0, paddingTop: "0.25rem" }}>
           {/* CCT Panel - fixed min-height so board never jumps */}
           {cctMode !== "off" && status === "solve" && (
@@ -1031,7 +1033,7 @@ export function TacticBoard({
             setCandidatesMarked((prev) => prev.includes(square) ? prev : [...prev, square].slice(-3));
           } : undefined}
           customArrows={(() => {
-            const scaffolding = puzzleSettings.showScaffolding && status === "solve"
+            const scaffolding = !bare && puzzleSettings.showScaffolding && status === "solve"
               ? computeScaffoldingArrows(fen)
               : [];
             const hint: { from: string; to: string; brush?: string }[] = [];
@@ -1055,7 +1057,7 @@ export function TacticBoard({
         />
 
         {/* Wrong Answer Overlay - centered on board */}
-        {status === "failed" && (
+        {status === "failed" && !bare && (
           <div style={{
             position: "absolute", inset: 0,
             backgroundColor: "rgba(10,15,26,0.93)",
@@ -1124,7 +1126,7 @@ export function TacticBoard({
       {!isDesktop && below}
 
       {/* Phone: hint and study buttons (the desktop has them in the left column) */}
-      {!isDesktop && (
+      {!isDesktop && !bare && (
         <div style={{ display: "flex", gap: "0.5rem", width: "100%", maxWidth: `${boardWidth}px` }}>
           <button
             onClick={takeHint}

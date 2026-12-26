@@ -12,11 +12,13 @@ import StudyMissed, { type StudyItem } from "@/components/StudyMissed";
 import { seconds, Stopwatch } from "@/components/Stopwatch";
 import { downloadFile, getDailyTargetSettings, recordActivityToday, updateTacticsRating } from "@/lib/storage";
 import { buildFullBackup } from "@/lib/backup";
+import { loadDrills } from "@/lib/drill-log";
 import { drillType } from "@/lib/drills";
 import { getAnalysisState, loadAnalysis, startAnalysis, subscribeAnalysis, type AnalysisState } from "@/lib/analysis-runner";
 import { loadDraft, saveDraft } from "@/lib/line";
 import { MoveCheck } from "@/lib/moment-check";
 import { getUsername } from "@/lib/profile";
+import { canRun, runRecords } from "@/lib/speedrun";
 import { isLinked, isUpToDate, sync, useSyncStatus } from "@/lib/sync/client";
 import { hasSafetyCopies } from "@/lib/sync/local";
 import { putBack } from "@/lib/sync/merge";
@@ -836,6 +838,8 @@ export default function WoodpeckerTrainer() {
 
   // Calculation puzzles are a separate, slower session with its own reviews.
   const onPuzzle = training && !milestone && puzzle !== null;
+  const diamonds = runRecords(loadDrills());
+  const name = `${setName(set)}${diamonds.get(set.id)?.diamond ? " 💎" : ""}`;
   const startReviews = () => { endRun(); setSessionSolved(0); begin(upNext); window.scrollTo({ top: 0 }); };
   // The list is shared by the sets of a session, and one of them may have no time limit.
   const listTimed = missed.length > 0 ? missed.some((m) => setRule(store.sets.find((s) => s.id === m.setId)!) === "under10s") : rule === "under10s";
@@ -954,7 +958,7 @@ export default function WoodpeckerTrainer() {
           </h1>
           <p style={{ color: "#cbd5e1", margin: "0 0 1rem", lineHeight: 1.55 }}>
             {milestone === "set"
-              ? `${sum.mastered} of ${sum.total} mastered${sum.mastered < sum.total ? `, ${sum.total - sum.mastered} on your list to try again` : ""}. ${due > 0 ? `${plural(due, "review")} due today.` : "Reviews keep coming back on schedule."} Click any square to practice it.`
+              ? `${sum.mastered} of ${sum.total} mastered${sum.mastered < sum.total ? `, ${sum.total - sum.mastered} on your list to try again` : ""}. ${due > 0 ? `${plural(due, "review")} due today.` : "Reviews keep coming back on schedule."} Click any square to practice it.${canRun(set) && !diamonds.get(set.id)?.diamond ? " For 💎 Diamond, do all of them in one perfect run." : ""}`
               : `${notMastered > 0 ? `${doneSum.mastered} mastered, ${notMastered} ${rule === "under10s" ? "missed or too slow" : "missed"}. ` : ""}Block ${opened} is open: ${plural(openSum.fresh, "new puzzle")}. ${doneSum.mastered === 0 ? `The last block comes back once it has waited ${MISSED_WAIT_DAYS} days` : `What you mastered comes back for review from tomorrow${notMastered > 0 ? `, the rest once it has waited ${MISSED_WAIT_DAYS} days` : ""}`}.`}
           </p>
           {milestone === "block" ? (
@@ -974,6 +978,7 @@ export default function WoodpeckerTrainer() {
                 </button>
               )}
               {due > 0 && <button style={{ ...QUIET, padding: "0.8rem 1.1rem", fontSize: "0.92rem" }} disabled={busy} onClick={startReviews}>Start reviews</button>}
+              {canRun(set) && <Link href="/app/speedrun" style={{ ...QUIET, padding: "0.8rem 1.1rem", fontSize: "0.92rem", textDecoration: "none" }}>Speedrun</Link>}
             </div>
           )}
         </div>
@@ -1080,7 +1085,7 @@ export default function WoodpeckerTrainer() {
       <div style={CARD}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "0.6rem", flexWrap: "wrap", marginBottom: "0.55rem" }}>
           <span style={{ color: "#e2e8f0", fontWeight: 800 }}>
-            {setName(set)}
+            {name}
             <span style={{ color: "#94a3b8", fontWeight: 400, fontSize: "0.85rem", marginLeft: "0.5rem" }}>
               {set.kind === "own" ? "from your games" : `rated ${set.ratingFloor}–${set.ratingCeiling}`}
             </span>
@@ -1147,7 +1152,8 @@ export default function WoodpeckerTrainer() {
       />
 
       {/* ── Other sets ── */}
-      <details style={CARD}>
+      {/* Open once there is an earlier set to go back to. */}
+      <details style={CARD} open={setsOfKind(store, "speed").length > 1}>
         <summary style={{ color: "#e2e8f0", fontWeight: 700, cursor: "pointer" }}>All sets</summary>
         <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginTop: "0.8rem" }}>
           {(["speed", "calculation", "own"] as SetKind[]).flatMap((k) => setsOfKind(store, k)).map((s) => {
@@ -1159,11 +1165,14 @@ export default function WoodpeckerTrainer() {
                 aria-pressed={s.id === set.id}
                 style={{ ...QUIET, borderColor: s.id === set.id ? "#4ade80" : "#3a4a6a", color: "#e2e8f0" }}
               >
-                {setName(s)} <span style={{ color: "#94a3b8", fontWeight: 400 }}>{t.mastered}/{t.total}</span>
+                {setName(s)}{diamonds.get(s.id)?.diamond ? " 💎" : ""} <span style={{ color: "#94a3b8", fontWeight: 400 }}>{t.mastered}/{t.total}</span>
               </button>
             );
           })}
         </div>
+        <p style={{ color: "#94a3b8", fontSize: "0.85rem", lineHeight: 1.5, margin: "0.8rem 0 0" }}>
+          <Link href="/app/speedrun" style={{ color: "#93c5fd" }}>Speedrun</Link>: a mastered set once more in one go. A perfect run earns 💎 Diamond.
+        </p>
         <p style={{ color: "#94a3b8", fontSize: "0.85rem", lineHeight: 1.5, margin: "0.8rem 0" }}>
           Calculation sets are harder puzzles with longer lines and no time limit.
         </p>
