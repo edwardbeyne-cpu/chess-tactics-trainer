@@ -207,7 +207,7 @@ function reconcile(store: WoodpeckerStore): WoodpeckerStore {
 /**
  * Missed and slow puzzles used to come back in the same block, and after
  * mastering them there the next day. Give those the wait they would get now.
- * What was mastered that way after a miss stays mastered, but is on the list.
+ * What was mastered that way after a miss has to be solved again.
  *
  * Stage and date only ever go up here. Between equal attempts linked devices
  * keep the higher ones, so anything else would be undone and redone for ever.
@@ -322,7 +322,8 @@ export function setRule(set: WoodpeckerSet): MasteryRule {
 
 export function puzzleStatus(p: WoodpeckerPuzzle, rule: MasteryRule): PuzzleStatus {
   if (p.attempts === 0) return "new";
-  if (p.bestTimeMs === null) return "missed";
+  // Missed and not solved again after the wait since. Older versions let a fast solve minutes later count.
+  if (p.bestTimeMs === null || (missCount(p) > 0 && (p.reviewStage ?? 0) <= MISSED_STAGE)) return "missed";
   if (rule === "anySolve") return "mastered";
   if (p.bestTimeMs < MASTERY_MS) return "mastered";
   if (p.bestTimeMs < FAST_MS) return "fast";
@@ -339,11 +340,11 @@ export function missCount(p: WoodpeckerPuzzle): number {
 }
 
 /**
- * On the list "Missed or too slow": tried and not mastered, or missed and not
- * solved again after the wait since. Not served in training, but back on its date.
+ * On the list "Missed or too slow": tried and not mastered. Not served in
+ * training, but back on its date. Every puzzle is new, mastered or on the list.
  */
 export function inMissed(p: WoodpeckerPuzzle, rule: MasteryRule): boolean {
-  return p.attempts > 0 && (!isMastered(p, rule) || (missCount(p) > 0 && (p.reviewStage ?? 0) <= MISSED_STAGE));
+  return p.attempts > 0 && !isMastered(p, rule);
 }
 
 /**
