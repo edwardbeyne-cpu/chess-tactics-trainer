@@ -39,7 +39,6 @@ interface Data {
 }
 
 function takeData(): Data {
-  recordLeftover();
   const store = loadStore();
   const sets = [...setsOfKind(store, "speed"), ...setsOfKind(store, "own")];
   return { sets, records: runRecords(loadDrills()), unfinished: loadRun(sets) };
@@ -64,7 +63,20 @@ export default function Speedrun() {
   const [studying, setStudying] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const refresh = useCallback(() => setData(takeData()), []);
+  const unsaved = useRef<Run | null>(null); // finished, but the browser had no room for it
+  const closedAt = useRef(-Infinity); // when a result last took the board's place by itself
+
+  const refresh = useCallback(() => {
+    // Never during a run: recording clears the saved copy of the one that is going on.
+    if (!opened.current) {
+      if (!unsaved.current) recordLeftover();
+      else if (recordRun(unsaved.current)) {
+        unsaved.current = null;
+        setFinished((f) => f && { ...f, saved: true });
+      }
+    }
+    setData(takeData());
+  }, []);
   useEffect(() => {
     // Saved data only exists in the browser, so it is read after mount.
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -88,7 +100,9 @@ export default function Speedrun() {
   /** The last puzzle is done. The run gets its place in the log at once, whatever the player does next. */
   const finish = useCallback((run: Run, set: WoodpeckerSet) => {
     const before = runRecords(loadDrills()).get(set.id)?.best ?? null;
-    setFinished({ run, set, before, saved: recordRun(run) });
+    const saved = recordRun(run);
+    unsaved.current = saved ? null : run;
+    setFinished({ run, set, before, saved });
     setStudying(false);
   }, []);
 
@@ -129,7 +143,7 @@ export default function Speedrun() {
     return (
       <RunScreen
         key={open.key} set={open.set} first={open.run} onLeave={leave} onStartOver={() => start(open.set, false)}
-        onLast={(run) => finish(run, open.set)} onEnded={() => { leave(); setNotice(ENDED); }}
+        onLast={(run) => finish(run, open.set)} onOver={() => { closedAt.current = performance.now(); leave(); }} onEnded={() => { leave(); setNotice(ENDED); }}
       />
     );
   }
@@ -144,9 +158,12 @@ export default function Speedrun() {
     start(set, false);
   };
   return (
-    <div style={{ maxWidth: "760px", margin: "0 auto", display: "flex", flexDirection: "column", gap: "1.1rem" }}>
+    <div
+      style={{ maxWidth: "760px", margin: "0 auto", display: "flex", flexDirection: "column", gap: "1.1rem" }}
+      onClickCapture={(e) => { if (performance.now() - closedAt.current < TOO_SOON_MS) { e.stopPropagation(); e.preventDefault(); } }}
+    >
       <Link href="/app/training" style={{ color: "#93c5fd", fontSize: "0.9rem", textDecoration: "none", alignSelf: "flex-start" }}>← Training</Link>
-      {finished ? <Result finished={finished} onStudy={() => { setStudying(true); window.scrollTo({ top: 0 }); }} onAgain={() => start(finished.set, false)} /> : (
+      {finished ? <Result finished={finished} onStudy={() => { setStudying(true); window.scrollTo({ top: 0 }); }} onAgain={() => start(finished.set, false)} onSave={refresh} /> : (
         <div>
           <h1 style={H1}>Speedrun</h1>
           <p style={TEXT}>
@@ -194,7 +211,7 @@ function SetCard({ set, record, onStart }: { set: WoodpeckerSet; record?: RunRec
   );
 }
 
-function Result({ finished: { run, set, before, saved }, onStudy, onAgain }: { finished: Finished; onStudy: () => void; onAgain: () => void }) {
+function Result({ finished: { run, set, before, saved }, onStudy, onAgain, onSave }: { finished: Finished; onStudy: () => void; onAgain: () => void; onSave: () => void }) {
   const perfect = isPerfect(run);
   const [right, total] = [score(run), run.order.length];
   return (
@@ -205,7 +222,7 @@ function Result({ finished: { run, set, before, saved }, onStudy, onAgain }: { f
         {`Time on the puzzles: ${minutes(run.ms)}.`}
         {!perfect && before !== null ? (right > before ? ` Your best so far, up from ${before}.` : ` Your best is ${before}.`) : ""}
       </p>
-      {!saved && <p role="alert" style={{ color: "#fecaca", margin: "0 0 1rem", lineHeight: 1.5 }}>This run could not be saved yet: this browser&apos;s storage is full or blocked. Make some room and open this page again.</p>}
+      {!saved && <p role="alert" style={{ color: "#fecaca", margin: "0 0 1rem", lineHeight: 1.5 }}>This run could not be saved yet: this browser&apos;s storage is full or blocked. Keep this page open, make some room, and save it then. <button style={{ ...QUIET, padding: "0.4rem 0.8rem", marginTop: "0.5rem" }} onClick={onSave}>Save it now</button></p>}
       <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
         {run.slips.length > 0 && <button style={PRIMARY} onClick={onStudy}>Study {run.slips.length === 1 ? "that one" : `those ${run.slips.length}`}</button>}
         {!perfect && <button style={QUIET} onClick={onAgain}>Run it again</button>}
@@ -232,8 +249,8 @@ function rightMove(p: WoodpeckerPuzzle, index: number): string {
 
 type Phase = "playing" | "right" | "slip" | "broken" | "paused";
 
-function RunScreen({ set, first, onLast, onStartOver, onLeave, onEnded }: {
-  set: WoodpeckerSet; first: Run; /** the last puzzle is done; the screen closes once its result was seen */ onLast: (run: Run) => void;
+function RunScreen({ set, first, onLast, onOver, onStartOver, onLeave, onEnded }: {
+  set: WoodpeckerSet; first: Run; /** the last puzzle is done */ onLast: (run: Run) => void; /** and its result was seen */ onOver: () => void;
   onStartOver: () => void; onLeave: () => void; /** the break was too long, or another tab has the run */ onEnded: () => void;
 }) {
   const byId = useMemo(() => new Map(set.puzzles.map((p) => [p.id, p])), [set]);
@@ -248,6 +265,7 @@ function RunScreen({ set, first, onLast, onStartOver, onLeave, onEnded }: {
   const done = useRef(false); // the first result of a puzzle counts
   const step = useRef(0); // how far the player got in the solution
   const waitsSince = useRef(0);
+  const countFrom = useRef(first.at); // time-outs before the last "Go on" don't count: the player is there
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const puzzle = byId.get(run.order[at])!;
   const total = run.order.length;
@@ -290,16 +308,16 @@ function RunScreen({ set, first, onLast, onStartOver, onLeave, onEnded }: {
     setStoppedAt(now);
     setSaid(how === "right" ? seconds(ms) : `${how === "slow" ? "Too slow." : "Wrong."} It was ${rightMove(puzzle, step.current)}.`);
     const firstSlip = how !== "right" && next.slips.length === 1;
-    const lastOnes = next.order.slice(Math.max(0, next.at - NOBODY_THERE), next.at);
+    const lastOnes = next.order.slice(Math.max(countFrom.current, next.at - NOBODY_THERE), next.at);
     const nobody = how === "slow" && (document.hidden || (lastOnes.length === NOBODY_THERE && lastOnes.every((id) => next.slips.some((s) => s.id === id && s.how === "slow"))));
     setPhase(how === "right" ? "right" : "slip");
     timer.current = setTimeout(() => {
-      if (isOver(next)) onLeave();
+      if (isOver(next)) onOver();
       else if (firstSlip) stop("broken");
       else if (pausingRef.current || nobody) stop("paused");
       else show(next);
     }, how === "right" ? RIGHT_MS : WRONG_MS);
-  }, [run, at, startedAt, puzzle, saveFailed, keep, show, stop, onLast, onLeave, onEnded]);
+  }, [run, at, startedAt, puzzle, saveFailed, keep, show, stop, onLast, onOver, onEnded]);
 
   // Time's up.
   const settleRef = useRef(settle);
@@ -310,7 +328,7 @@ function RunScreen({ set, first, onLast, onStartOver, onLeave, onEnded }: {
     return () => clearTimeout(id);
   }, [phase, startedAt]);
 
-  const goOn = () => { if (waitedTooLong(run) || (!saveFailed && !isCurrent(run))) onEnded(); else show(run); };
+  const goOn = () => { if (waitedTooLong(run) || (!saveFailed && !isCurrent(run))) onEnded(); else { countFrom.current = run.at; show(run); } };
 
   const right = score(run);
   const waits = phase === "broken" || phase === "paused";
