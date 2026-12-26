@@ -79,6 +79,19 @@ describe("a speedrun", () => {
     expect([...drillStats(loadDrills()).keys()]).toEqual([sr.SPEEDRUN]); // a type that no drill has
   });
 
+  it("isn't lost when storage is full at the end", async () => {
+    const { set } = await masteredSet();
+    const run = play(sr.newRun(set));
+    sr.saveRun(run);
+    storage.full = true;
+    expect(sr.recordRun(run)).toBe(false);
+    storage.full = false;
+    sr.saveRun(run); // the test's storage refuses everything when full; a real one takes back what was just removed
+    sr.recordLeftover();
+    sr.recordLeftover(); // only once
+    expect(sr.runRecords(loadDrills()).get(set.id)).toMatchObject({ runs: 1, diamond: true });
+  });
+
   it("is saved in a form the sync server already accepts", async () => {
     const { set } = await masteredSet();
     sr.recordRun(play(sr.newRun(set), [5]));
@@ -115,12 +128,26 @@ describe("a break in a run", () => {
     expect([sr.isOver(back), sr.isPerfect(back), sr.score(back)]).toEqual([true, false, 199]);
   });
 
+  it("is noticed when another tab went on, ended the run or started a new one", async () => {
+    const { set } = await masteredSet();
+    const run = sr.answer(sr.newRun(set), "right", 4000);
+    sr.saveRun(run);
+    expect(sr.isCurrent(run)).toBe(true);
+    sr.saveRun(sr.answer(run, "right", 4000));
+    expect(sr.isCurrent(run)).toBe(false);
+    sr.saveRun(null);
+    expect(sr.isCurrent(run)).toBe(false);
+    pass(5);
+    sr.saveRun({ ...sr.newRun(set), at: 1 });
+    expect(sr.isCurrent(run)).toBe(false);
+  });
+
   it("ends it when the set is gone or the saved run is damaged", async () => {
     const { store, set } = await masteredSet();
     sr.saveRun(sr.newRun(set));
     expect(sr.loadRun(store.sets)).not.toBeNull();
     expect(sr.loadRun([])).toBeNull();
-    for (const bad of ["{", "null", "[]", '{"version":1}', '{"version":2,"order":[],"slips":[],"at":0}']) {
+    for (const bad of ["{", "null", "[]", '{"version":1}', '{"version":2,"order":[],"slips":[],"at":0}', JSON.stringify({ ...sr.newRun(set), at: -1 }), JSON.stringify({ ...sr.newRun(set), slips: [null] }), JSON.stringify({ ...sr.newRun(set), ms: undefined })]) {
       storage.setItem("ctt_speedrun", bad);
       expect(sr.loadRun(store.sets)).toBeNull();
     }

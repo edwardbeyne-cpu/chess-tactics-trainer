@@ -391,6 +391,8 @@ export interface TacticBoardProps {
   typing?: boolean;
   /** On phones, between the board and the buttons. */
   below?: React.ReactNode;
+  /** A right move with more to come: the solution goes on at this index, with the player's next move. */
+  onStep?: (index: number) => void;
   /** Nothing but the board: no help, no countdown, no scan, whatever the settings say. */
   bare?: boolean;
   /** Hint and Study wait this long after the board came up. A second tap on what was there before must not count as asking for help. */
@@ -427,7 +429,7 @@ function TypeMove({ fen, onMove }: { fen: string; onMove: (from: string, to: str
 export function TacticBoard({
   puzzleData, ratingLabel, onResult, onAdvance, onRetry, onCctUnlocked, showAnalysis = false, onAnalyzeClick, quiet = false,
   accept, checkMove, prompt, arrivedBy, nextLabel = "Next Puzzle", untimed = false, orientation: bottom, arrows, typing = false,
-  below, helpAfterMs = 0, bare = false,
+  below, helpAfterMs = 0, bare = false, onStep,
 }: TacticBoardProps) {
   const [fen, setFen] = useState(puzzleData.fen);
   const [moveIndex, setMoveIndex] = useState(0);
@@ -749,6 +751,7 @@ export function TacticBoard({
         return true;
       }
 
+      onStep?.(nextIndex + 1);
       // Apply opponent response
       const oppUci = puzzleData.solution[nextIndex];
       setTimeout(() => {

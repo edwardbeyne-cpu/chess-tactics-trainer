@@ -131,7 +131,8 @@ function Training({ store }: { store: WoodpeckerStore }) {
   const forecast = reviewForecast(store, FORECAST_DAYS);
   const peak = Math.max(1, ...forecast);
   const finished = setsOfKind(store, "speed").filter((s) => s.completedAt).length;
-  const diamonds = [...runRecords(loadDrills()).values()].filter((r) => r.diamond).length;
+  const records = runRecords(loadDrills());
+  const diamonds = setsOfKind(store, "speed").filter((s) => records.get(s.id)?.diamond).length;
   const today = new Date();
   return (
     <div style={CARD}>

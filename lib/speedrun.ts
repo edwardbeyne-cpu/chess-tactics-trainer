@@ -81,18 +81,32 @@ export function saveRun(run: Run | null): boolean {
   }
 }
 
-/** The unfinished run, if its set is still there and the break wasn't too long. */
-export function loadRun(sets: WoodpeckerSet[], now = Date.now()): Run | null {
+function savedRun(): Run | null {
   if (typeof window === "undefined") return null;
   try {
     const run = JSON.parse(localStorage.getItem(KEY) ?? "null") as Run | null;
-    if (run?.version !== 1 || !Array.isArray(run.order) || !Array.isArray(run.slips) || !Number.isInteger(run.at)) return null;
-    const ids = new Set(sets.find((s) => s.id === run.setId)?.puzzles.map((p) => p.id));
-    if (isOver(run) || now - run.lastAt > LONGEST_BREAK_MS || !run.order.every((id) => ids.has(id))) return null;
-    return run;
+    const sound = run?.version === 1 && Array.isArray(run.order) && Array.isArray(run.slips) && run.slips.every((s) => typeof s?.id === "string")
+      && Number.isInteger(run.at) && run.at >= 0 && [run.startedAt, run.lastAt, run.ms].every(Number.isFinite);
+    return sound ? run : null;
   } catch {
     return null;
   }
+}
+
+export const waitedTooLong = (run: Run, now = Date.now()): boolean => now - run.lastAt > LONGEST_BREAK_MS;
+
+/** The unfinished run, if its set is still there and the break wasn't too long. */
+export function loadRun(sets: WoodpeckerSet[], now = Date.now()): Run | null {
+  const run = savedRun();
+  if (!run || isOver(run) || waitedTooLong(run, now)) return null;
+  const ids = new Set(sets.find((s) => s.id === run.setId)?.puzzles.map((p) => p.id));
+  return run.order.every((id) => ids.has(id)) ? run : null;
+}
+
+/** False when another tab went on with this run, ended it, or started a new one. */
+export function isCurrent(run: Run): boolean {
+  const saved = savedRun();
+  return saved !== null && saved.startedAt === run.startedAt && saved.setId === run.setId && saved.at === run.at;
 }
 
 /** Go on after a break. Whatever was on the board when the page closed has run out of time. */
@@ -102,9 +116,22 @@ export function resume(run: Run, now = Date.now()): Run {
 
 // ── Finished runs ───────────────────────────────────────────────────────────
 
-/** False when the browser refused to save it. */
+/**
+ * Give a finished run its place in the log. The saved copy goes first, which
+ * makes room. False when the browser still refuses: then the copy is put back,
+ * and recordLeftover() tries again later.
+ */
 export function recordRun(run: Run): boolean {
-  return recordDrill({ type: SPEEDRUN, id: run.setId, rating: score(run), clean: isPerfect(run), ms: run.ms, level: run.order.length });
+  saveRun(null);
+  if (recordDrill({ type: SPEEDRUN, id: run.setId, rating: score(run), clean: isPerfect(run), ms: run.ms, level: run.order.length })) return true;
+  saveRun(run);
+  return false;
+}
+
+/** A run that was finished but didn't fit in the log at the time. */
+export function recordLeftover(): void {
+  const run = savedRun();
+  if (run && isOver(run)) recordRun(run);
 }
 
 export interface RunRecord {

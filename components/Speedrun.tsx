@@ -12,7 +12,8 @@ import StudyMissed, { type StudyItem } from "@/components/StudyMissed";
 import { TacticBoard } from "@/components/TacticBoard";
 import { DRILLS_KEY, loadDrills } from "@/lib/drill-log";
 import {
-  answer, canRun, isOver, isPerfect, loadRun, LONGEST_BREAK_MS, newRun, recordRun, resume, runRecords, saveRun, score, type Run, type RunRecord, type Slip,
+  answer, canRun, isCurrent, isOver, isPerfect, loadRun, LONGEST_BREAK_MS, newRun, recordLeftover, recordRun, resume, runRecords, saveRun, score, waitedTooLong,
+  type Run, type RunRecord, type Slip,
 } from "@/lib/speedrun";
 import { recordActivityToday } from "@/lib/storage";
 import { sync } from "@/lib/sync/client";
@@ -23,6 +24,10 @@ const IN_RUN = "run";
 /** How long a result stays on the screen before the next puzzle. */
 const RIGHT_MS = 500;
 const WRONG_MS = 1800;
+/** Buttons that take the place of the board ignore a tap this soon after: it was meant for a square. */
+const TOO_SOON_MS = 700;
+/** So many out of time in a row: nobody is there. */
+const NOBODY_THERE = 3;
 
 const minutes = (ms: number) => `${Math.floor(ms / 60_000)} min ${Math.floor((ms % 60_000) / 1000)} s`;
 const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
@@ -34,10 +39,13 @@ interface Data {
 }
 
 function takeData(): Data {
+  recordLeftover();
   const store = loadStore();
   const sets = [...setsOfKind(store, "speed"), ...setsOfKind(store, "own")];
   return { sets, records: runRecords(loadDrills()), unfinished: loadRun(sets) };
 }
+
+const ENDED = "That run is over: it waited for more than an hour, or it went on in another tab.";
 
 interface Finished {
   run: Run;
@@ -54,13 +62,14 @@ export default function Speedrun() {
   const [open, setOpen] = useState<{ key: number; set: WoodpeckerSet; run: Run } | null>(null);
   const [finished, setFinished] = useState<Finished | null>(null);
   const [studying, setStudying] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const refresh = useCallback(() => setData(takeData()), []);
   useEffect(() => {
     // Saved data only exists in the browser, so it is read after mount.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     refresh();
-    const onStorage = (e: StorageEvent) => { if (e.key === DRILLS_KEY || e.key === "ctt_woodpecker" || e.key === null) refresh(); };
+    const onStorage = (e: StorageEvent) => { if (e.key === DRILLS_KEY || e.key === "ctt_woodpecker" || e.key === "ctt_speedrun" || e.key === null) refresh(); };
     window.addEventListener("storage", onStorage);
     window.addEventListener("focus", refresh);
     const stopSync = sync.onApplied(refresh);
@@ -76,19 +85,20 @@ export default function Speedrun() {
   /** Closes first, or a double click would go back twice. */
   const leave = useCallback(() => { close(); window.history.back(); }, [close]);
 
-  /** The last puzzle is done: this is where a run gets its place in the log. */
+  /** The last puzzle is done. The run gets its place in the log at once, whatever the player does next. */
   const finish = useCallback((run: Run, set: WoodpeckerSet) => {
     const before = runRecords(loadDrills()).get(set.id)?.best ?? null;
-    const saved = recordRun(run);
-    if (saved) saveRun(null);
-    setFinished({ run, set, before, saved });
+    setFinished({ run, set, before, saved: recordRun(run) });
     setStudying(false);
   }, []);
 
-  const start = useCallback((set: WoodpeckerSet, from: Run | null) => {
+  const start = useCallback((set: WoodpeckerSet, goOn: boolean) => {
+    setFinished(null);
+    setNotice(null);
+    const from = goOn ? loadRun([set]) : null; // read again: this page may have been open for hours, or another tab went on
+    if (goOn && !from) { setNotice(ENDED); refresh(); return; }
     const run = from ? resume(from) : newRun(set);
     saveRun(run);
-    setFinished(null);
     if (isOver(run)) { finish(run, set); refresh(); return; } // it was the last one that ran out of time
     setOpen({ key: Date.now(), set, run });
     if (!opened.current) window.history.pushState(null, "", `?${IN_RUN}=1`);
@@ -118,8 +128,8 @@ export default function Speedrun() {
   if (open && inRun) {
     return (
       <RunScreen
-        key={open.key} set={open.set} first={open.run} onLeave={leave} onStartOver={() => start(open.set, null)}
-        onOver={(run) => { finish(run, open.set); leave(); }}
+        key={open.key} set={open.set} first={open.run} onLeave={leave} onStartOver={() => start(open.set, false)}
+        onLast={(run) => finish(run, open.set)} onEnded={() => { leave(); setNotice(ENDED); }}
       />
     );
   }
@@ -131,12 +141,12 @@ export default function Speedrun() {
   const unfinishedSet = data.sets.find((s) => s.id === unfinished?.setId);
   const begin = (set: WoodpeckerSet) => {
     if (unfinished && unfinished.at > 0 && !window.confirm(`This ends the run you are in, at ${unfinished.at} of ${unfinished.order.length}. Start a new one?`)) return;
-    start(set, null);
+    start(set, false);
   };
   return (
     <div style={{ maxWidth: "760px", margin: "0 auto", display: "flex", flexDirection: "column", gap: "1.1rem" }}>
       <Link href="/app/training" style={{ color: "#93c5fd", fontSize: "0.9rem", textDecoration: "none", alignSelf: "flex-start" }}>← Training</Link>
-      {finished ? <Result finished={finished} onStudy={() => { setStudying(true); window.scrollTo({ top: 0 }); }} onAgain={() => start(finished.set, null)} /> : (
+      {finished ? <Result finished={finished} onStudy={() => { setStudying(true); window.scrollTo({ top: 0 }); }} onAgain={() => start(finished.set, false)} /> : (
         <div>
           <h1 style={H1}>Speedrun</h1>
           <p style={TEXT}>
@@ -146,6 +156,8 @@ export default function Speedrun() {
         </div>
       )}
 
+      {notice && <div role="status" style={{ ...CARD, padding: "0.75rem 1rem", color: "#bfdbfe", fontWeight: 600, lineHeight: 1.45 }}>{notice}</div>}
+
       {unfinished && unfinishedSet && (
         <section style={{ ...CARD, borderColor: "#fbbf24" }}>
           <h2 style={{ color: "#fbbf24", fontSize: "1.05rem", fontWeight: 800, margin: "0 0 0.3rem" }}>Your run is waiting</h2>
@@ -154,7 +166,7 @@ export default function Speedrun() {
             {unfinished.open ? "You left with a puzzle on the board, so that one counts as too slow. " : ""}
             {`It waits until ${new Date(unfinished.lastAt + LONGEST_BREAK_MS).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}.`}
           </p>
-          <button style={PRIMARY} onClick={() => start(unfinishedSet, unfinished)}>Go on</button>
+          <button style={PRIMARY} onClick={() => start(unfinishedSet, true)}>Go on</button>
         </section>
       )}
 
@@ -193,7 +205,7 @@ function Result({ finished: { run, set, before, saved }, onStudy, onAgain }: { f
         {`Time on the puzzles: ${minutes(run.ms)}.`}
         {!perfect && before !== null ? (right > before ? ` Your best so far, up from ${before}.` : ` Your best is ${before}.`) : ""}
       </p>
-      {!saved && <p role="alert" style={{ color: "#fecaca", margin: "0 0 1rem", lineHeight: 1.5 }}>This run could not be saved: this browser&apos;s storage is full or blocked.</p>}
+      {!saved && <p role="alert" style={{ color: "#fecaca", margin: "0 0 1rem", lineHeight: 1.5 }}>This run could not be saved yet: this browser&apos;s storage is full or blocked. Make some room and open this page again.</p>}
       <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
         {run.slips.length > 0 && <button style={PRIMARY} onClick={onStudy}>Study {run.slips.length === 1 ? "that one" : `those ${run.slips.length}`}</button>}
         {!perfect && <button style={QUIET} onClick={onAgain}>Run it again</button>}
@@ -205,12 +217,14 @@ function Result({ finished: { run, set, before, saved }, onStudy, onAgain }: { f
 
 // ── The run ─────────────────────────────────────────────────────────────────
 
-/** The right first move, the way players write it. */
-function rightMove(p: WoodpeckerPuzzle): string {
+/** The right move at this place in the solution, the way players write it. */
+function rightMove(p: WoodpeckerPuzzle, index: number): string {
   try {
     const c = new Chess(p.fen);
+    const play = (uci: string) => c.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
+    p.solution.slice(0, index).forEach(play);
     const [number, dots] = [c.moveNumber(), c.turn() === "w" ? "." : "..."];
-    return `${number}${dots} ${c.move({ from: p.solution[0].slice(0, 2), to: p.solution[0].slice(2, 4), promotion: p.solution[0][4] }).san}`;
+    return `${number}${dots} ${play(p.solution[index]).san}`;
   } catch {
     return "";
   }
@@ -218,8 +232,9 @@ function rightMove(p: WoodpeckerPuzzle): string {
 
 type Phase = "playing" | "right" | "slip" | "broken" | "paused";
 
-function RunScreen({ set, first, onOver, onStartOver, onLeave }: {
-  set: WoodpeckerSet; first: Run; onOver: (run: Run) => void; onStartOver: () => void; onLeave: () => void;
+function RunScreen({ set, first, onLast, onStartOver, onLeave, onEnded }: {
+  set: WoodpeckerSet; first: Run; /** the last puzzle is done; the screen closes once its result was seen */ onLast: (run: Run) => void;
+  onStartOver: () => void; onLeave: () => void; /** the break was too long, or another tab has the run */ onEnded: () => void;
 }) {
   const byId = useMemo(() => new Map(set.puzzles.map((p) => [p.id, p])), [set]);
   const [run, setRun] = useState(first);
@@ -231,23 +246,26 @@ function RunScreen({ set, first, onOver, onStartOver, onLeave }: {
   const [pausing, setPausing] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const done = useRef(false); // the first result of a puzzle counts
-  const over = useRef(false);
+  const step = useRef(0); // how far the player got in the solution
+  const waitsSince = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const puzzle = byId.get(run.order[at])!;
   const total = run.order.length;
 
-  const keep = useCallback((next: Run) => { setRun(next); if (!saveRun(next)) setSaveFailed(true); }, []);
+  const keep = useCallback((next: Run) => { setRun(next); setSaveFailed(!saveRun(next)); }, []);
+  const stop = useCallback((at: "broken" | "paused") => { waitsSince.current = performance.now(); setPausing(false); setPhase(at); }, []);
 
   // On the board: from here on a reload costs this puzzle.
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    keep({ ...first, open: true });
+    keep({ ...first, lastAt: Date.now(), open: true });
     recordActivityToday();
     return () => { if (timer.current) clearTimeout(timer.current); };
   }, [first, keep]);
 
   const show = useCallback((from: Run) => {
     done.current = false;
+    step.current = 0;
     keep({ ...from, lastAt: Date.now(), open: true });
     setAt(from.at);
     setSaid("");
@@ -260,24 +278,28 @@ function RunScreen({ set, first, onOver, onStartOver, onLeave }: {
   useEffect(() => { pausingRef.current = pausing; }, [pausing]);
 
   const settle = useCallback((result: "right" | Slip, played?: string[]) => {
-    if (done.current || over.current) return;
+    if (done.current) return;
     done.current = true;
     const now = Date.now();
-    const ms = now - startedAt;
+    const ms = Math.min(now - startedAt, MASTERY_MS); // more is time that nobody was looking, like a laptop asleep
+    if (waitedTooLong(run, now) || (!saveFailed && !isCurrent(run))) { onEnded(); return; }
     const how = result === "right" && ms >= MASTERY_MS ? "slow" : result;
     const next = answer({ ...run, at }, how, ms, how === "missed" ? played : undefined, now);
     keep(next);
+    if (isOver(next)) onLast(next);
     setStoppedAt(now);
-    setSaid(how === "right" ? seconds(ms) : `${how === "slow" ? "Too slow." : "Wrong."} It was ${rightMove(puzzle)}.`);
+    setSaid(how === "right" ? seconds(ms) : `${how === "slow" ? "Too slow." : "Wrong."} It was ${rightMove(puzzle, step.current)}.`);
     const firstSlip = how !== "right" && next.slips.length === 1;
+    const lastOnes = next.order.slice(Math.max(0, next.at - NOBODY_THERE), next.at);
+    const nobody = how === "slow" && (document.hidden || (lastOnes.length === NOBODY_THERE && lastOnes.every((id) => next.slips.some((s) => s.id === id && s.how === "slow"))));
     setPhase(how === "right" ? "right" : "slip");
     timer.current = setTimeout(() => {
-      if (isOver(next)) { over.current = true; onOver(next); }
-      else if (firstSlip) setPhase("broken");
-      else if (pausingRef.current) { setPausing(false); setPhase("paused"); }
+      if (isOver(next)) onLeave();
+      else if (firstSlip) stop("broken");
+      else if (pausingRef.current || nobody) stop("paused");
       else show(next);
     }, how === "right" ? RIGHT_MS : WRONG_MS);
-  }, [run, at, startedAt, puzzle, keep, show, onOver]);
+  }, [run, at, startedAt, puzzle, saveFailed, keep, show, stop, onLast, onLeave, onEnded]);
 
   // Time's up.
   const settleRef = useRef(settle);
@@ -287,6 +309,8 @@ function RunScreen({ set, first, onOver, onStartOver, onLeave }: {
     const id = setTimeout(() => settleRef.current("slow"), Math.max(0, startedAt + MASTERY_MS - Date.now()));
     return () => clearTimeout(id);
   }, [phase, startedAt]);
+
+  const goOn = () => { if (waitedTooLong(run) || (!saveFailed && !isCurrent(run))) onEnded(); else show(run); };
 
   const right = score(run);
   const waits = phase === "broken" || phase === "paused";
@@ -328,22 +352,26 @@ function RunScreen({ set, first, onOver, onStartOver, onLeave }: {
                 ? `${right} right before the first slip. You can go on for your score, or start over in a new order.`
                 : `${plural(right, "puzzle")} right so far. The run waits for an hour.`}
             </p>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
-              <button style={PRIMARY} onClick={() => show(run)}>Go on</button>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }} onClickCapture={(e) => { if (performance.now() - waitsSince.current < TOO_SOON_MS) e.stopPropagation(); }}>
+              <button style={PRIMARY} onClick={goOn}>Go on</button>
               {!isPerfect(run) && <button style={QUIET} onClick={onStartOver}>Start over</button>}
               <button style={QUIET} onClick={onLeave}>Leave</button>
             </div>
           </div>
         ) : (
+          // Nothing moves any more once the time is up.
+          <div style={{ pointerEvents: phase === "playing" ? "auto" : "none" }}>
           <TacticBoard
             key={`${run.startedAt}_${at}`}
             puzzleData={{ fen: puzzle.fen, solution: puzzle.solution, rating: puzzle.rating, theme: puzzle.theme }}
             onResult={(correct, opts) => settle(correct ? "right" : "missed", opts?.played)}
             onAdvance={() => {}}
             onRetry={() => {}}
+            onStep={(index) => { step.current = index; }}
             prompt=""
             bare
           />
+          </div>
         )}
       </div>
       {pausing && !waits && <p style={{ ...TEXT, fontSize: "0.88rem" }}>The run stops after this puzzle.</p>}
