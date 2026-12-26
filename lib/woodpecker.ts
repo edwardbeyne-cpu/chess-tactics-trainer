@@ -18,8 +18,8 @@
  *   3. Reviews. A mastered puzzle comes back after 1, 3, 7 and 21 days.
  *      Passing moves it to the next interval; after the last one it is learned.
  *      Missed or too slow, it waits 3 days like any other.
- *   4. The end. A set is complete once every puzzle was mastered. A calculation
- *      set doesn't wait for its missed puzzles.
+ *   4. The end. A set is complete once every puzzle is mastered and none waits.
+ *      A calculation set doesn't wait for its missed puzzles.
  *
  * Reviews are offered before new puzzles. Puzzles never repeat across sets, and
  * each new set is built for a higher level than the last.
@@ -347,15 +347,14 @@ export function inMissed(p: WoodpeckerPuzzle, rule: MasteryRule): boolean {
 }
 
 /**
- * Has a set reached its goal: every puzzle mastered? One that slipped in a review
- * since then is on the list, but doesn't hold up the end. Reviews go on and on,
- * so all 200 being mastered on the same day can take months.
+ * Has a set reached its goal: every puzzle mastered, and every one that was
+ * missed or too slow solved again after its wait? That opens the next set. Once
+ * complete it stays so, whatever slips in a later review.
  */
 function allDone(set: WoodpeckerSet): boolean {
   const rule = setRule(set);
-  const reached = (p: WoodpeckerPuzzle) => isMastered(p, rule) || (p.masteredAt !== undefined && !masteredWithoutLimit(p));
   // Whole lines take many more tries. Waiting for the last one would leave days without any calculation.
-  return set.puzzles.length > 0 && set.puzzles.every((p) => (set.kind === "calculation" ? p.attempts > 0 : reached(p)));
+  return set.puzzles.length > 0 && set.puzzles.every((p) => p.attempts > 0 && (set.kind === "calculation" || !inMissed(p, rule)));
 }
 
 /** Would requiring under 10 seconds restart the reviews of slower solves? */
@@ -385,7 +384,8 @@ export function setMasteryRule(store: WoodpeckerStore, setId: string, rule: Mast
   if (!set) return;
   set.masteryRule = rule;
   set.ruleAt = laterThan(set.ruleAt);
-  if (rule === "under10s" && !allDone(set)) set.completedAt = null;
+  if (allDone(set)) set.completedAt ??= Date.now();
+  else if (rule === "under10s") set.completedAt = null;
   // No longer mastered under the stricter rule: it waits from its last try, not until its review day.
   for (const p of set.puzzles) {
     if (p.attempts === 0 || isMastered(p, rule) || (missCount(p) > 0 && p.dueAt != null && (p.reviewStage ?? 0) <= MISSED_STAGE)) continue;

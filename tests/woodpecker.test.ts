@@ -130,7 +130,7 @@ describe("blocks of 50", () => {
     expect(set.completedAt).not.toBeNull();
   });
 
-  it("completes the set only once every puzzle was mastered, also when another one slipped since", async () => {
+  it("completes the set only once every puzzle is mastered and nothing waits, and then for good", async () => {
     const { store, set, attempt, masterBlock } = await newSet();
     attempt(5, { correct: false });
     attempt(6, { solveTimeMs: SLOW });
@@ -140,9 +140,13 @@ describe("blocks of 50", () => {
     passDays(3);
     expect(attempt(5).setComplete).toBe(false);
     expect(attempt(0, { correct: false }).setComplete).toBe(false); // a review goes wrong
-    expect(attempt(6).setComplete).toBe(true);
-    expect(wp.summarize(set)).toMatchObject({ mastered: 199, missed: 1 });
+    expect(attempt(6).setComplete).toBe(false); // that one has to come back as well
     expect(wp.missedPuzzles(store, "speed").map((m) => m.index)).toEqual([0]);
+    passDays(3);
+    expect(attempt(0).setComplete).toBe(true);
+    expect(wp.summarize(set).mastered).toBe(200);
+    attempt(1, { correct: false });
+    expect(wp.summarize(set).mastered).toBe(199);
     expect(wp.loadStore().sets.find((s) => s.id === set.id)!.completedAt).not.toBeNull();
   });
 
@@ -510,6 +514,25 @@ describe("time limit", () => {
     expect([set.completedAt, wp.nextIndex(set, 0)]).toEqual([null, -1]);
     passDays(3);
     expect(attempt(0)).toMatchObject({ status: "mastered", setComplete: true });
+  });
+
+  it("asks for every puzzle under 10 seconds once the limit was off for a while, however often a slow one was solved", async () => {
+    const { store, set, attempt, masterBlock } = await newSet();
+    const complete = () => wp.loadStore().sets.find((s) => s.id === set.id)!.completedAt !== null;
+    wp.setMasteryRule(store, set.id, "anySolve");
+    attempt(0, { solveTimeMs: SLOW });
+    passDays(1);
+    attempt(0, { solveTimeMs: SLOW }); // its review: the date of mastering is no longer that of the last try
+    for (let i = 1; i < 50; i++) attempt(i);
+    [1, 2, 3].forEach(masterBlock);
+    expect(complete()).toBe(true);
+    wp.setMasteryRule(store, set.id, "under10s");
+    expect([set.completedAt, complete()]).toEqual([null, false]);
+    wp.setMasteryRule(store, set.id, "anySolve");
+    expect(set.completedAt).not.toBeNull(); // at once, not only after a reload
+    wp.setMasteryRule(store, set.id, "under10s");
+    passDays(3);
+    expect(attempt(0).setComplete).toBe(true);
   });
 });
 

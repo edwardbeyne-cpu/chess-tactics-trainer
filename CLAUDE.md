@@ -67,7 +67,7 @@ Extra tools (Threat Detection, Custom Puzzles, Tools, Dashboard) are off the men
 - "Continue training" only serves puzzles that were never tried (`nextNew()`). Trying all 50 of a block opens the next. Nothing comes round again on the same day: getting it right then is short-term memory.
 - Reviews 1, 3, 7 and 21 days after mastering, offered before new puzzles. After the fourth review it is learned.
 - "Missed or too slow" (`inMissed()`): a puzzle that was missed (hints count), or took over 10 seconds, waits 3 days and only a solve after that counts. Trying it earlier or studying it starts the 3 days over (`early` in `recordAttempt()`, `markStudied()`). A slow solve is no miss. The number of misses is `attempts - solves`; nothing extra is saved.
-- A set is complete once every puzzle was mastered at some time (`allDone()`): waiting for all 200 on the same day can take months. A calculation set only needs every puzzle tried.
+- A set is complete, and the next one can be built, once every puzzle is mastered and nothing is left on that list (`allDone()`). It stays complete when something slips later. A calculation set only needs every puzzle tried.
 - `giveWait()` brings puzzles from older versions in line. It may only ever raise the stage and the date, or linked devices keep undoing each other.
 - Drills work the same way, worked out from the log in `drillStats()`; a round never repeats a puzzle.
 - After every miss `Explain` takes the place of the board: what was played, what it cost, how it goes on, what was better. The engine part is worked out live (`lib/why.ts`). Study mode (`StudyMissed`) goes through the Missed list without a clock or a result.

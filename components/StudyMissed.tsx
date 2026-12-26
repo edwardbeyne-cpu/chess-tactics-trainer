@@ -109,7 +109,7 @@ function Item({ item, place, last, settled, onBack, onNext }: {
           <div style={{ minWidth: 0, flex: "1 1 200px" }}>
             <div style={{ color: "#93c5fd", fontWeight: 800, fontSize: "0.98rem" }}>Study · {place}</div>
             <div aria-live="polite" style={{ fontSize: "0.86rem", fontWeight: message ? 600 : 400, lineHeight: 1.4, color: message ? (message.good ? "#4ade80" : "#fca5a5") : "#94a3b8" }}>
-              {message?.text ?? `${item.label}, ${item.slow ? `right, but it took ${item.slow}` : `missed ${times(item.misses)}`}.${before ? ` You ${reply ? `expected ${before}, and there was a better defense` : `played ${before}`}.` : ""}`}
+              {message?.text ?? `${item.label}, ${item.slow ? `right, but it took ${item.slow}` : `missed ${times(item.misses)}`}.${before ? ` You ${reply ? `expected ${before}, and there was a better defense` : item.slow ? `tried ${before} later, and that is wrong` : `played ${before}`}.` : ""}`}
             </div>
           </div>
           <div style={{ display: "flex", gap: "0.5rem", flexShrink: 0 }}>

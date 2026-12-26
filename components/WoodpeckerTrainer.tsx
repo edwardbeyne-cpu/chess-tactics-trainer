@@ -480,9 +480,9 @@ export default function WoodpeckerTrainer() {
     if (run?.of === "missed" && run.tried > 0) setMissedResult(run.back === run.tried ? `You got ${run.tried === 1 ? "it" : `all ${run.tried}`} back.` : `You got ${run.back} of ${run.tried} back.`);
   }, [show, leaveMissingSet, endRun]);
 
-  /** Everything else that puts a puzzle on the board ends a run. */
+  /** Everything else that puts a puzzle on the board ends a run, except that new puzzles go on after a look at another one. */
   const begin = useCallback((next: NextUp) => {
-    endRun();
+    if (runRef.current?.of !== "new") endRun();
     setScreen("training");
     show(next);
   }, [show, endRun]);
@@ -814,6 +814,7 @@ export default function WoodpeckerTrainer() {
   const firstBack = waitingHere.filter((m) => daysUntil(m.dueAt) === firstWait).length;
   const onList = puzzle !== null && puzzleSet !== null && inMissed(puzzle, setRule(puzzleSet));
   // Opened from the grid before its wait is over.
+  // Also after a miss in a review.
   const waitsFor = onList && puzzle.dueAt != null ? daysUntil(puzzle.dueAt) : 0;
   const isReview = current?.mode === "review" && puzzle !== null;
   const untimed = (puzzleSet ? setRule(puzzleSet) : rule) === "anySolve";
@@ -827,7 +828,7 @@ export default function WoodpeckerTrainer() {
   const hasNewerSet = setsOfKind(store, set.kind).some((s) => s.setNumber > set.setNumber);
 
   // A puzzle on the board always wins, so a finished set can still be practised.
-  const milestone = set.completedAt && !upNext && !(training && puzzle) ? "set" : opened !== null ? "block" : null;
+  const milestone = set.completedAt && left === 0 && !(training && puzzle) ? "set" : opened !== null ? "block" : null;
   // Not while training: that would change the puzzle on the board.
   const offer = training && !milestone ? null : levelOffer(set);
   const gentler = (training && !milestone) || movePieces ? null : gentlerOffer(set);
@@ -835,6 +836,9 @@ export default function WoodpeckerTrainer() {
 
   // Calculation puzzles are a separate, slower session with its own reviews.
   const onPuzzle = training && !milestone && puzzle !== null;
+  const startReviews = () => { endRun(); setSessionSolved(0); begin(upNext); window.scrollTo({ top: 0 }); };
+  // The list is shared by the sets of a session, and one of them may have no time limit.
+  const listTimed = missed.length > 0 ? missed.some((m) => setRule(store.sets.find((s) => s.id === m.setId)!) === "under10s") : rule === "under10s";
   const pickKind = (
     <PickKind store={store} kind={set.kind} small={onPuzzle} onPick={(kind) => {
       const to = defaultSet(store, kind);
@@ -898,7 +902,7 @@ export default function WoodpeckerTrainer() {
       {!(training && puzzle) && !milestone && (
         <div style={{ ...CARD, padding: "1.4rem 1.3rem" }}>
           <h1 style={{ color: "#e2e8f0", fontSize: "1.45rem", fontWeight: 800, margin: "0 0 0.35rem", lineHeight: 1.25 }}>
-            {due > 0 && missedDue === due ? `${plural(due, "puzzle")} ready to try again` : due > 0 ? `${plural(due, "review")} due` : upNext ? `${setName(set)}, block ${openBlock + 1}` : `You've tried all ${sum.total}`}
+            {due > 0 && missedDue === due ? `${plural(due, "puzzle")} ready to try again` : due > 0 ? `${plural(due, "review")} due` : upNext ? `${setName(set)}, block ${openBlock + 1}` : `You've tried ${sum.total === 1 ? "it" : `all ${sum.total}`}`}
           </h1>
           <p style={{ color: "#94a3b8", margin: "0 0 1rem", lineHeight: 1.55 }}>
             {due > 0 && upNext
@@ -924,8 +928,8 @@ export default function WoodpeckerTrainer() {
           )}
           {upNext && (
             <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem", alignItems: "center" }}>
-              <button style={PRIMARY} onClick={() => { setSessionSolved(0); begin(upNext); window.scrollTo({ top: 0 }); }}>
-                {due > 0 && missedDue === due ? "Try them now" : due > 0 ? "Start reviews" : openSum.fresh === openSum.total ? "Start training" : "Continue training"}
+              <button style={PRIMARY} onClick={due > 0 ? startReviews : () => startRun("new")}>
+                {due > 0 && missedDue === due ? `Try ${due === 1 ? "it" : "them"} now` : due > 0 ? "Start reviews" : openSum.fresh === openSum.total ? "Start training" : "Continue training"}
               </button>
               {due > 0 && left > 0 && (
                 <button style={{ ...QUIET, padding: "0.8rem 1.1rem", fontSize: "0.92rem" }} onClick={() => startRun("new")}>
@@ -950,8 +954,8 @@ export default function WoodpeckerTrainer() {
           </h1>
           <p style={{ color: "#cbd5e1", margin: "0 0 1rem", lineHeight: 1.55 }}>
             {milestone === "set"
-              ? `${sum.mastered} of ${sum.total} mastered${sum.mastered < sum.total ? `, ${sum.total - sum.mastered} on your list to try again` : ""}. Reviews keep coming back on schedule. Click any square to practice it.`
-              : `${notMastered > 0 ? `${doneSum.mastered} mastered, ${notMastered} ${rule === "under10s" ? "missed or too slow" : "missed"}. ` : ""}Block ${opened} is open: ${plural(openSum.fresh, "new puzzle")}. What you mastered comes back for review from tomorrow${notMastered > 0 ? `, the rest once it has waited ${MISSED_WAIT_DAYS} days` : ""}.`}
+              ? `${sum.mastered} of ${sum.total} mastered${sum.mastered < sum.total ? `, ${sum.total - sum.mastered} on your list to try again` : ""}. ${due > 0 ? `${plural(due, "review")} due today.` : "Reviews keep coming back on schedule."} Click any square to practice it.`
+              : `${notMastered > 0 ? `${doneSum.mastered} mastered, ${notMastered} ${rule === "under10s" ? "missed or too slow" : "missed"}. ` : ""}Block ${opened} is open: ${plural(openSum.fresh, "new puzzle")}. ${doneSum.mastered === 0 ? `The last block comes back once it has waited ${MISSED_WAIT_DAYS} days` : `What you mastered comes back for review from tomorrow${notMastered > 0 ? `, the rest once it has waited ${MISSED_WAIT_DAYS} days` : ""}`}.`}
           </p>
           {milestone === "block" ? (
             <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem", alignItems: "center" }}>
@@ -962,11 +966,16 @@ export default function WoodpeckerTrainer() {
                 </button>
               )}
             </div>
-          ) : !hasNewerSet && set.kind !== "own" ? (
-            <button style={PRIMARY} disabled={busy} onClick={() => startNextSet(set.kind)}>
-              {busy ? "Building…" : `Build ${set.kind === "speed" ? "Set" : "Calculation"} ${set.setNumber + 1}`}
-            </button>
-          ) : null}
+          ) : (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem", alignItems: "center" }}>
+              {!hasNewerSet && set.kind !== "own" && (
+                <button style={PRIMARY} disabled={busy} onClick={() => startNextSet(set.kind)}>
+                  {busy ? "Building…" : `Build ${set.kind === "speed" ? "Set" : "Calculation"} ${set.setNumber + 1}`}
+                </button>
+              )}
+              {due > 0 && <button style={{ ...QUIET, padding: "0.8rem 1.1rem", fontSize: "0.92rem" }} disabled={busy} onClick={startReviews}>Start reviews</button>}
+            </div>
+          )}
         </div>
       )}
 
@@ -980,10 +989,10 @@ export default function WoodpeckerTrainer() {
                 {isReview ? (run === "missed" ? `Try again · ${missedDue} left` : `Review · ${due} left`) : `Block ${blockOf(current.index) + 1} · #${current.index + 1}`}
               </div>
               <div aria-live="polite" className={asLine ? "wp-said" : undefined} style={{ fontSize: "0.86rem", fontWeight: said ? 600 : 400, lineHeight: 1.4, color: said ? (said.good ? "#4ade80" : "#fca5a5") : "#94a3b8" }}>
-                {said?.text ?? (message ? "Playing it on the board." : isReview
-                  ? `${onList ? `Solve it${untimed ? "" : " in under 10s"} to master it` : `Check ${(puzzle.reviewStage ?? 0) + 1} of ${REVIEW_DAYS.length}`}${missCount(puzzle) > 0 ? ` · missed ${times(missCount(puzzle))} before` : ""}`
+                {said?.text ?? (message ? "Playing it on the board."
                   : waitsFor > 0 ? `Ready ${inDays(waitsFor)}. Trying it now starts the ${MISSED_WAIT_DAYS} days over.`
-                  : puzzle.attempts === 0 ? `New puzzle · ${boardSum.fresh} left to try in this block` : "Already mastered. This is extra practice.")}
+                  : isReview ? `${onList ? `Solve it${untimed ? "" : " in under 10s"} to master it` : `Check ${(puzzle.reviewStage ?? 0) + 1} of ${REVIEW_DAYS.length}`}${missCount(puzzle) > 0 ? ` · missed ${times(missCount(puzzle))} before` : ""}`
+                  : puzzle.attempts === 0 ? `New puzzle · ${boardSum.fresh} left to try in this block` : "Already mastered. A miss still counts.")}
               </div>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: "0.7rem", flexShrink: 0 }}>
@@ -1129,10 +1138,10 @@ export default function WoodpeckerTrainer() {
       </div>
 
       <MissedCard
-        title={rule === "under10s" ? "Missed or too slow" : "Missed"}
+        title={listTimed ? "Missed or too slow" : "Missed"}
         items={missed.map((m) => ({ key: `${m.setId}_${m.index}`, label: puzzleLabel(store, set, m), misses: m.misses, slow: tooSlow(store.sets.find((s) => s.id === m.setId)!.puzzles[m.index]), dueAt: m.dueAt }))}
         back={gotBackCount(store, set.kind)}
-        how={rule === "under10s" ? "solve it in under 10 seconds" : "solve it without help"}
+        how={listTimed ? "solve it in under 10 seconds" : "solve it without help"}
         onTry={() => startRun("missed")}
         onStudy={() => startStudy()}
       />
