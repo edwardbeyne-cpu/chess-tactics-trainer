@@ -7,7 +7,7 @@ A chess tactics trainer in the spirit of the Woodpecker Method. The owner's visi
 
 1. Connect a Chess.com profile and analyse its games.
 2. Build a set of 200 puzzles at or just above the player's level.
-3. Train in blocks of 50. Every puzzle mastered in under 10 seconds unlocks the next block.
+3. Train in blocks of 50, always going on to new puzzles. The goal is every one of the 200 mastered in under 10 seconds.
 4. Spaced repetition on every mastered puzzle.
 5. A hint, and an in-depth study panel, when stuck.
 
@@ -64,8 +64,12 @@ Extra tools (Threat Detection, Custom Puzzles, Tools, Dashboard) are off the men
 
 ## Training rules
 - Mastered: a clean solve (no hint, not a retry) under 10 seconds. Calculation sets: any clean solve.
-- Reviews 1, 3, 7 and 21 days after mastering, served before new practice. A slow solve sends the puzzle back to practice. After the fourth review it is learned.
-- Missed list: a missed puzzle (hints count) leaves the block, waits 3 days and only a solve after that counts. Trying it earlier or studying it starts the 3 days over (`early` in `recordAttempt()`, `markStudied()`). Blocks and sets don't wait for it. The number of misses is `attempts - solves`; nothing extra is saved. Drills work the same way, worked out from the log in `drillStats()`; a round never repeats a puzzle.
+- "Continue training" only serves puzzles that were never tried (`nextNew()`). Trying all 50 of a block opens the next. Nothing comes round again on the same day: getting it right then is short-term memory.
+- Reviews 1, 3, 7 and 21 days after mastering, offered before new puzzles. After the fourth review it is learned.
+- "Missed or too slow" (`inMissed()`): a puzzle that was missed (hints count), or took over 10 seconds, waits 3 days and only a solve after that counts. Trying it earlier or studying it starts the 3 days over (`early` in `recordAttempt()`, `markStudied()`). A slow solve is no miss. The number of misses is `attempts - solves`; nothing extra is saved.
+- A set is complete once every puzzle was mastered at some time (`allDone()`): waiting for all 200 on the same day can take months. A calculation set only needs every puzzle tried.
+- `giveWait()` brings puzzles from older versions in line. It may only ever raise the stage and the date, or linked devices keep undoing each other.
+- Drills work the same way, worked out from the log in `drillStats()`; a round never repeats a puzzle.
 - After every miss `Explain` takes the place of the board: what was played, what it cost, how it goes on, what was better. The engine part is worked out live (`lib/why.ts`). Study mode (`StudyMissed`) goes through the Missed list without a clock or a result.
 - `ctt_study` (`lib/study-log.ts`) keeps the last wrong moves and when a drill puzzle was studied. It stays on the device.
 - Opening the study panel before solving counts as a miss: it shows the answer.

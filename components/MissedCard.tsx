@@ -1,6 +1,6 @@
 "use client";
 
-/** The list of missed puzzles, the same for the training sets and for a drill. */
+/** The list of missed puzzles, the same for the training sets and for a drill. In the sets, slow ones are on it too. */
 
 import { useState } from "react";
 import { daysUntil, MISSED_WAIT_DAYS } from "@/lib/woodpecker";
@@ -9,6 +9,8 @@ export interface MissedItem {
   key: string;
   label: string;
   misses: number;
+  /** Never missed, but too slow: how long it took, like "14.2s". */
+  slow?: string;
   dueAt: number;
 }
 
@@ -27,7 +29,8 @@ const SHOWN = 12;
 export const inDays = (n: number) => (n <= 0 ? "today" : n === 1 ? "tomorrow" : `in ${n} days`);
 export const times = (n: number) => (n === 1 ? "once" : n === 2 ? "twice" : `${n} times`);
 
-export default function MissedCard({ items, back, how, onTry, onStudy }: {
+export default function MissedCard({ title = "Missed", items, back, how, onTry, onStudy }: {
+  title?: string;
   /** Soonest first. */
   items: MissedItem[];
   /** How many were missed once and solved after the wait. */
@@ -44,9 +47,9 @@ export default function MissedCard({ items, back, how, onTry, onStudy }: {
   const waiting = items.length - ready;
   const groups = [...new Set(listed.map((m) => daysUntil(m.dueAt)))];
   return (
-    <section aria-label="Missed puzzles" style={{ backgroundColor: "#13132b", border: "1px solid #2e3a5c", borderRadius: "12px", padding: "1rem 1.1rem" }}>
+    <section aria-label={title} style={{ backgroundColor: "#13132b", border: "1px solid #2e3a5c", borderRadius: "12px", padding: "1rem 1.1rem" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "0.6rem", flexWrap: "wrap" }}>
-        <h2 style={{ color: "#e2e8f0", fontSize: "1rem", fontWeight: 800, margin: 0 }}>Missed</h2>
+        <h2 style={{ color: "#e2e8f0", fontSize: "1rem", fontWeight: 800, margin: 0 }}>{title}</h2>
         <span style={{ color: "#94a3b8", fontSize: "0.88rem", fontVariantNumeric: "tabular-nums" }}>
           {items.length} to get back{back > 0 && <> · <strong style={{ color: "#4ade80" }}>{back}</strong> got back</>}
         </span>
@@ -74,7 +77,7 @@ export default function MissedCard({ items, back, how, onTry, onStudy }: {
                 backgroundColor: "#0d1621", color: "#e2e8f0", fontSize: "0.82rem", fontVariantNumeric: "tabular-nums",
               }}>
                 {m.label}{" "}
-                <span style={{ color: m.misses >= 3 ? "#fca5a5" : "#94a3b8", marginLeft: "0.2rem" }}>missed {times(m.misses)}</span>
+                <span style={{ color: m.misses >= 3 ? "#fca5a5" : "#94a3b8", marginLeft: "0.2rem" }}>{m.slow ? `took ${m.slow}` : `missed ${times(m.misses)}`}</span>
               </li>
             ))}
           </ul>

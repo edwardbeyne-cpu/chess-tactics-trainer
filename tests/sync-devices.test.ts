@@ -19,7 +19,8 @@ import { MemoryStore } from "@/server/sync/memory-store";
 
 const FAST = 5_000;
 /** Right, but too slow to master: the puzzle can still be mastered the same day. */
-const SLOWLY = { solveTimeMs: 20_000 };
+/** Solved again, and quicker: that counts, and shows which attempt was kept. */
+const FASTER = { solveTimeMs: 3_000 };
 /** More with SYNC_SEEDS=40 when the merge rules change. */
 const SEEDS = Array.from({ length: Number(process.env.SYNC_SEEDS ?? 3) }, (_, i) => i + 1);
 const SLOW = 20_000;
@@ -659,7 +660,7 @@ describe("odd situations", () => {
     const ids = phone.set.puzzles.slice(10, 40).map((p) => p.id);
     phone.online = false;
     await withClock(5 * HOUR, () => {
-      for (const id of ids) phone.attempt(phone.set.id, id, SLOWLY);
+      for (const id of ids) phone.attempt(phone.set.id, id);
       phone.on(() => updateTacticsRating(1700, false));
       phone.storage.setItem("ctt_board_theme", "green");
       phone.on(() => phone.engine.tick());
@@ -673,13 +674,15 @@ describe("odd situations", () => {
     phone.online = true;
     pass(1800);
     // Some again before the next sync, the others after it.
-    for (const id of ids.slice(0, 15)) phone.attempt(phone.set.id, id);
+    for (const id of ids.slice(0, 15)) phone.attempt(phone.set.id, id, FASTER);
     expect(await phone.sync()).toBe("ok");
-    for (const id of ids.slice(15)) phone.attempt(phone.set.id, id);
+    for (const id of ids.slice(15)) phone.attempt(phone.set.id, id, FASTER);
     expect(await phone.sync()).toBe("ok");
-    expect([mastered(phone), today(phone)]).toEqual([40, 70]);
     await laptop.sync();
-    expect([mastered(laptop), today(laptop)]).toEqual([40, 70]);
+    for (const d of [phone, laptop]) {
+      expect([mastered(d), today(d)]).toEqual([40, 70]);
+      expect(d.set.puzzles.filter((p) => p.bestTimeMs === FASTER.solveTimeMs)).toHaveLength(30);
+    }
     // What the laptop does next is later, and has to win.
     pass(60);
     laptop.attempt(laptop.set.id, ids[0], { correct: false });
@@ -700,7 +703,7 @@ describe("odd situations", () => {
     const { laptop, phone } = await pair();
     const id = phone.set.puzzles[30].id;
     await withClock(5 * HOUR, async () => {
-      phone.attempt(phone.set.id, id, SLOWLY);
+      phone.attempt(phone.set.id, id);
       await phone.on(() => phone.engine.sync(false)); // like the timer: straight to the push
       expect(phone.phase).toBe("clock");
     });
@@ -708,10 +711,13 @@ describe("odd situations", () => {
     laptop.attempt(laptop.set.id, laptop.set.puzzles[31].id);
     expect(await laptop.sync()).toBe("ok");
     expect(await phone.sync()).toBe("ok");
-    phone.attempt(phone.set.id, id);
+    phone.attempt(phone.set.id, id, FASTER);
     await phone.sync();
     await laptop.sync();
-    for (const d of [laptop, phone]) expect(mastered(d)).toBe(12);
+    for (const d of [laptop, phone]) {
+      expect(mastered(d)).toBe(12);
+      expect(d.set.puzzles.find((p) => p.id === id)!.bestTimeMs).toBe(FASTER.solveTimeMs);
+    }
   });
 
   it("goes by the order of events when one clock is 9 minutes fast and another 9 minutes slow", async () => {
@@ -722,14 +728,14 @@ describe("odd situations", () => {
       pass(20);
       await withClock(9 * MINUTE, async () => {
         await laptop.sync();
-        laptop.attempt(setId, id, correct ? SLOWLY : {});
+        laptop.attempt(setId, id);
         laptop.on(() => updateTacticsRating(1700, false));
         expect(await laptop.sync()).toBe("ok");
       });
       pass(20);
       const rating = await withClock(-9 * MINUTE, async () => {
         await phone.sync();
-        phone.attempt(setId, id, { correct });
+        phone.attempt(setId, id, { correct, ...FASTER });
         phone.on(() => updateTacticsRating(2300, true));
         const after = phone.on(() => getTacticsRatingData().tacticsRating);
         expect(await phone.sync()).toBe("ok");
@@ -738,7 +744,7 @@ describe("odd situations", () => {
       });
       await withClock(9 * MINUTE, () => laptop.sync());
       for (const d of [laptop, phone]) {
-        expect(d.set.puzzles.find((p) => p.id === id)!.bestTimeMs).toBe(correct ? FAST : null);
+        expect(d.set.puzzles.find((p) => p.id === id)!.bestTimeMs).toBe(correct ? FASTER.solveTimeMs : null);
         expect(d.on(() => getTacticsRatingData().tacticsRating)).toBe(rating);
       }
     }

@@ -9,20 +9,20 @@
  *   own          Imported puzzles from the player's own games.
  *
  * How a set is worked through:
- *   1. Blocks. A set is split into blocks of 50. Only unlocked blocks are
- *      served; mastering all 50 unlocks the next.
- *   2. Practice. Unmastered puzzles in unlocked blocks come round in a cycle
- *      until each one is mastered, or missed.
+ *   1. Blocks. A set is split into blocks of 50. Training goes on to puzzles
+ *      that were never tried, block after block: trying all 50 opens the next.
+ *   2. Missed or too slow. Solving a puzzle minutes after missing it, or faster
+ *      minutes after a slow solve, only shows a fresh memory. So it waits 3 days
+ *      before it can count again, and practising or studying it in between
+ *      starts the 3 days over.
  *   3. Reviews. A mastered puzzle comes back after 1, 3, 7 and 21 days.
- *      Passing moves it to the next interval; a slow solve sends it back to
- *      practice. After the last review it is learned.
- *   4. Missed. Solving a puzzle minutes after missing it only shows a fresh
- *      memory. So a missed puzzle waits 3 days before it can count again, and
- *      practising or studying it in between starts the 3 days over. Blocks and
- *      sets do not wait for it.
+ *      Passing moves it to the next interval; after the last one it is learned.
+ *      Missed or too slow, it waits 3 days like any other.
+ *   4. The end. A set is complete once every puzzle was mastered. A calculation
+ *      set doesn't wait for its missed puzzles.
  *
- * Reviews are always served before new practice. Puzzles never repeat across
- * sets, and each new set is built for a higher level than the last.
+ * Reviews are offered before new puzzles. Puzzles never repeat across sets, and
+ * each new set is built for a higher level than the last.
  */
 
 import { Chess } from "chess.js";
@@ -135,9 +135,9 @@ export const FAST_MS = 30_000;
 export const BLOCK_SIZE = 50;
 /** Days until each review, counted from the previous success. */
 export const REVIEW_DAYS = [1, 3, 7, 21];
-/** The review that settles a missed puzzle, as an index into REVIEW_DAYS. */
+/** The review that settles a puzzle that was missed or too slow, as an index into REVIEW_DAYS. */
 const MISSED_STAGE = 1;
-/** How long a missed puzzle waits, so that solving it shows more than a fresh memory. */
+/** How long such a puzzle waits, so that solving it shows more than a fresh memory. */
 export const MISSED_WAIT_DAYS = REVIEW_DAYS[MISSED_STAGE];
 /** Puzzles mastered before reviews existed are eased in at this rate. */
 const BACKLOG_PER_DAY = 20;
@@ -169,8 +169,8 @@ function reconcile(store: WoodpeckerStore): WoodpeckerStore {
   let changed = false;
   for (const set of store.sets) {
     const rule = setRule(set);
-    for (const p of set.puzzles) if (moveToMissed(p)) changed = true;
-    if (!set.completedAt && set.puzzles.length > 0 && set.puzzles.every((p) => isDone(p, rule))) {
+    for (const p of set.puzzles) if (giveWait(p, rule)) changed = true;
+    if (!set.completedAt && allDone(set)) {
       set.completedAt = Date.now();
       changed = true;
     }
@@ -205,13 +205,16 @@ function reconcile(store: WoodpeckerStore): WoodpeckerStore {
 }
 
 /**
- * Missed puzzles used to come back in the same block, and after mastering them
- * there the next day. Give those the wait they would get now. What was mastered
- * that way stays mastered, but is on the list.
+ * Missed and slow puzzles used to come back in the same block, and after
+ * mastering them there the next day. Give those the wait they would get now.
+ * What was mastered that way after a miss stays mastered, but is on the list.
+ *
+ * Stage and date only ever go up here. Between equal attempts linked devices
+ * keep the higher ones, so anything else would be undone and redone for ever.
  */
-function moveToMissed(p: WoodpeckerPuzzle): boolean {
-  if (missCount(p) === 0 || (p.reviewStage ?? 0) >= MISSED_STAGE) return false;
-  p.reviewStage = MISSED_STAGE;
+function giveWait(p: WoodpeckerPuzzle, rule: MasteryRule): boolean {
+  if (!inMissed(p, rule) || (p.dueAt != null && (p.reviewStage ?? 0) >= MISSED_STAGE)) return false;
+  p.reviewStage = Math.max(p.reviewStage ?? 0, MISSED_STAGE);
   p.dueAt = Math.max(p.dueAt ?? 0, dayStart(MISSED_WAIT_DAYS, p.lastAttemptAt));
   return true;
 }
@@ -335,23 +338,24 @@ export function missCount(p: WoodpeckerPuzzle): number {
   return Math.max(0, p.attempts - p.solves);
 }
 
-/** Missed, and not solved again after the wait since. */
-export function inMissed(p: WoodpeckerPuzzle): boolean {
-  return missCount(p) > 0 && (p.reviewStage ?? 0) <= MISSED_STAGE;
+/**
+ * On the list "Missed or too slow": tried and not mastered, or missed and not
+ * solved again after the wait since. Not served in training, but back on its date.
+ */
+export function inMissed(p: WoodpeckerPuzzle, rule: MasteryRule): boolean {
+  return p.attempts > 0 && (!isMastered(p, rule) || (missCount(p) > 0 && (p.reviewStage ?? 0) <= MISSED_STAGE));
 }
 
 /**
- * Missed: not in the practice cycle, but back on its date. Whatever its best
- * time says: that can come from a device on an older version, or from before a
- * change of the time limit.
+ * Has a set reached its goal: every puzzle mastered? One that slipped in a review
+ * since then is on the list, but doesn't hold up the end. Reviews go on and on,
+ * so all 200 being mastered on the same day can take months.
  */
-function waitsInMissed(p: WoodpeckerPuzzle): boolean {
-  return p.dueAt != null && inMissed(p);
-}
-
-/** Mastered, or waiting in "Missed". That is what blocks and sets ask for. */
-function isDone(p: WoodpeckerPuzzle, rule: MasteryRule): boolean {
-  return isMastered(p, rule) || waitsInMissed(p);
+function allDone(set: WoodpeckerSet): boolean {
+  const rule = setRule(set);
+  const reached = (p: WoodpeckerPuzzle) => isMastered(p, rule) || (p.masteredAt !== undefined && !masteredWithoutLimit(p));
+  // Whole lines take many more tries. Waiting for the last one would leave days without any calculation.
+  return set.puzzles.length > 0 && set.puzzles.every((p) => (set.kind === "calculation" ? p.attempts > 0 : reached(p)));
 }
 
 /** Would requiring under 10 seconds restart the reviews of slower solves? */
@@ -381,14 +385,14 @@ export function setMasteryRule(store: WoodpeckerStore, setId: string, rule: Mast
   if (!set) return;
   set.masteryRule = rule;
   set.ruleAt = laterThan(set.ruleAt);
-  if (set.completedAt && !set.puzzles.every((p) => isDone(p, rule))) set.completedAt = null;
-  // No longer mastered under the stricter rule: practise it now, not on its review day.
+  if (rule === "under10s" && !allDone(set)) set.completedAt = null;
+  // No longer mastered under the stricter rule: it waits from its last try, not until its review day.
   for (const p of set.puzzles) {
-    if (isDone(p, rule) || (p.dueAt == null && !p.reviewStage)) continue;
+    if (p.attempts === 0 || isMastered(p, rule) || (missCount(p) > 0 && p.dueAt != null && (p.reviewStage ?? 0) <= MISSED_STAGE)) continue;
     p.dueAt = null;
     p.reviewStage = 0;
     p.editedAt = set.ruleAt;
-    moveToMissed(p);
+    giveWait(p, rule);
   }
   unlockFinishedBlocks(set);
   scheduleBacklog(set);
@@ -436,12 +440,11 @@ export function blockPuzzles(set: WoodpeckerSet, block: number): WoodpeckerPuzzl
   return set.puzzles.slice(block * BLOCK_SIZE, (block + 1) * BLOCK_SIZE);
 }
 
-/** Open the next block for as long as the newest open one is fully mastered. */
+/** Open the next block for as long as every puzzle in the newest open one was tried. */
 function unlockFinishedBlocks(set: WoodpeckerSet): boolean {
-  const rule = setRule(set);
   const before = unlockedBlocks(set);
   let open = before;
-  while (open < blockCount(set) && blockPuzzles(set, open - 1).every((p) => isDone(p, rule))) open++;
+  while (open < blockCount(set) && blockPuzzles(set, open - 1).every((p) => p.attempts > 0)) open++;
   set.unlockedBlocks = open;
   return open !== before;
 }
@@ -491,16 +494,17 @@ export function dueReviews(store: WoodpeckerStore, kind: SetKind): PuzzleRef[] {
 }
 
 export interface MissedPuzzle extends PuzzleRef {
+  /** 0 when it was only ever too slow. */
   misses: number;
   /** When it can be tried again. */
   dueAt: number;
 }
 
-/** Everything in "Missed" for this kind of session: soonest first, then the most missed. */
+/** Everything missed or too slow for this kind of session: soonest first, then the most missed. */
 export function missedPuzzles(store: WoodpeckerStore, kind: SetKind): MissedPuzzle[] {
   return store.sets
     .filter((set) => sameSession(set.kind, kind))
-    .flatMap((set) => set.puzzles.flatMap((p, index) => (inMissed(p) ? [{ setId: set.id, index, misses: missCount(p), dueAt: p.dueAt ?? 0 }] : [])))
+    .flatMap((set) => set.puzzles.flatMap((p, index) => (inMissed(p, setRule(set)) ? [{ setId: set.id, index, misses: missCount(p), dueAt: p.dueAt ?? 0 }] : [])))
     .sort((a, b) => a.dueAt - b.dueAt || b.misses - a.misses);
 }
 
@@ -508,7 +512,7 @@ export function missedPuzzles(store: WoodpeckerStore, kind: SetKind): MissedPuzz
 export function gotBackCount(store: WoodpeckerStore, kind: SetKind): number {
   return store.sets
     .filter((set) => sameSession(set.kind, kind))
-    .reduce((n, set) => n + set.puzzles.filter((p) => missCount(p) > 0 && !inMissed(p)).length, 0);
+    .reduce((n, set) => n + set.puzzles.filter((p) => missCount(p) > 0 && !inMissed(p, setRule(set))).length, 0);
 }
 
 /** Reviews falling on each of the next `days` days; overdue ones count today. */
@@ -529,47 +533,45 @@ export function learnedCount(store: WoodpeckerStore): number {
 
 // ── Sequencing ──────────────────────────────────────────────────────────────
 
-/** In a finished set, and in "Missed", a slipped puzzle waits for its date instead of practice. */
-function needsPractice(set: WoodpeckerSet, p: WoodpeckerPuzzle): boolean {
-  return !isDone(p, setRule(set)) && (p.dueAt == null || !set.completedAt);
-}
-
-/** How many puzzles in the open blocks are still to be mastered by practice. */
-export function practiceLeft(set: WoodpeckerSet): number {
-  return set.puzzles.slice(0, unlockedBlocks(set) * BLOCK_SIZE).filter((p) => needsPractice(set, p)).length;
+/** How many puzzles in the open blocks were never tried. */
+export function untriedLeft(set: WoodpeckerSet): number {
+  return set.puzzles.slice(0, unlockedBlocks(set) * BLOCK_SIZE).filter((p) => p.attempts === 0).length;
 }
 
 /**
- * Next unmastered puzzle at or after `from` within the open blocks, wrapping
- * round. Returns -1 when all of them are mastered.
+ * Next puzzle that was never tried, at or after `from` within the open blocks,
+ * wrapping round for the ones that were skipped. -1 when all of them were tried.
  */
 export function nextIndex(set: WoodpeckerSet, from = set.cursor): number {
   const n = Math.min(set.puzzles.length, unlockedBlocks(set) * BLOCK_SIZE);
-  if (n === 0) return -1;
   for (let step = 0; step < n; step++) {
     const i = (from + step) % n;
-    if (needsPractice(set, set.puzzles[i])) return i;
+    if (set.puzzles[i].attempts === 0) return i;
   }
   return -1;
 }
 
 export type NextUp = (PuzzleRef & { mode: "review" | "practice" }) | null;
 
-/** The next puzzle in "Missed" whose wait is over. */
+/** The next puzzle that was missed or too slow, and whose wait is over. */
 export function nextMissed(store: WoodpeckerStore, kind: SetKind): NextUp {
   const ready = dueReviews(store, kind).find((r) => {
-    const p = store.sets.find((s) => s.id === r.setId)?.puzzles[r.index];
-    return p !== undefined && inMissed(p);
+    const set = store.sets.find((s) => s.id === r.setId);
+    return set !== undefined && inMissed(set.puzzles[r.index], setRule(set));
   });
   return ready ? { ...ready, mode: "review" } : null;
 }
 
-/** What to train next: reviews that are due, then the open block. */
-export function nextUp(store: WoodpeckerStore, set: WoodpeckerSet): NextUp {
-  const review = dueReviews(store, set.kind)[0];
-  if (review) return { ...review, mode: "review" };
+/** The next puzzle of this set that was never tried. */
+export function nextNew(set: WoodpeckerSet): NextUp {
   const index = nextIndex(set);
   return index >= 0 ? { setId: set.id, index, mode: "practice" } : null;
+}
+
+/** What to train next: what is due, then new puzzles. */
+export function nextUp(store: WoodpeckerStore, set: WoodpeckerSet): NextUp {
+  const review = dueReviews(store, set.kind)[0];
+  return review ? { ...review, mode: "review" } : nextNew(set);
 }
 
 export function activeSet(store: WoodpeckerStore, kind: SetKind): WoodpeckerSet | null {
@@ -604,11 +606,11 @@ export interface AttemptOutcome {
   nextReviewDays: number | null;
   /** How often this puzzle has been missed, this attempt included. */
   misses: number;
-  /** It is in "Missed" now. */
+  /** It is on the list "Missed or too slow" now. */
   inMissed: boolean;
-  /** This attempt took it out of "Missed". */
+  /** This attempt took it off that list. */
   gotBack: boolean;
-  /** Tried before its wait in "Missed" was over: practice, which starts the wait over. */
+  /** Tried before its wait was over: practice, which starts the wait over. */
   early: boolean;
   /** 1-based number of the block this attempt opened, if any. */
   unlockedBlock: number | null;
@@ -633,19 +635,12 @@ export function recordAttempt(store: WoodpeckerStore, a: AttemptInput): AttemptO
   const wasReview = isDue(p);
   const clean = a.correct && !a.usedHint;
   const wasNext = !wasReview && a.index === nextIndex(set);
-  const wasComplete = set.completedAt !== null;
-  const wasInMissed = inMissed(p);
+  const wasInMissed = inMissed(p, rule);
   const early = wasInMissed && p.dueAt != null && !wasReview;
 
-  const waitInMissed = () => {
+  const wait = () => {
     p.reviewStage = MISSED_STAGE;
     p.dueAt = dayStart(MISSED_WAIT_DAYS);
-  };
-  // Right but slow. In a live set it joins the practice cycle right away. A
-  // finished set is no longer cycled, so there it returns tomorrow instead.
-  const backToPractice = () => {
-    p.reviewStage = 0;
-    p.dueAt = wasComplete ? dayStart(1) : null;
   };
 
   if (a.isRetry || early) {
@@ -662,21 +657,19 @@ export function recordAttempt(store: WoodpeckerStore, a: AttemptInput): AttemptO
 
     if (!clean) {
       p.bestTimeMs = null;
-      waitInMissed();
+      wait();
     } else {
       p.solves += 1;
       const day = todayKey();
       store.solvedByDay[day] = (store.solvedByDay[day] ?? 0) + 1;
       const inTime = rule === "anySolve" || a.solveTimeMs < MASTERY_MS;
-      if (wasReview && !inTime && missCount(p) > 0) {
-        p.bestTimeMs = null; // speeding up now would again be from memory
-        waitInMissed();
-      } else if (wasReview && !inTime) {
-        p.bestTimeMs = a.solveTimeMs; // found it, but no longer quickly
-        backToPractice();
+      if (!inTime && (wasReview || !wasMastered)) {
+        // Found it, but not quickly. Speeding up right away would be from memory.
+        p.bestTimeMs = missCount(p) > 0 ? null : a.solveTimeMs;
+        wait();
       } else {
         p.bestTimeMs = Math.min(p.bestTimeMs ?? Infinity, a.solveTimeMs);
-        if (inTime && (wasReview || !wasMastered)) {
+        if (wasReview || !wasMastered) {
           p.reviewStage = wasReview && (wasMastered || wasInMissed) ? (p.reviewStage ?? 0) + 1 : 0;
           p.dueAt = isLearned(p) ? null : dayStart(REVIEW_DAYS[p.reviewStage]);
         }
@@ -693,7 +686,7 @@ export function recordAttempt(store: WoodpeckerStore, a: AttemptInput): AttemptO
 
   const status = puzzleStatus(p, rule);
   if (status === "mastered") p.masteredAt ??= p.lastAttemptAt;
-  const setComplete = set.puzzles.every((q) => isDone(q, rule));
+  const setComplete = allDone(set);
   if (setComplete && !set.completedAt) set.completedAt = Date.now();
 
   return {
@@ -705,19 +698,20 @@ export function recordAttempt(store: WoodpeckerStore, a: AttemptInput): AttemptO
     wasReview,
     nextReviewDays: p.dueAt == null ? null : daysUntil(p.dueAt),
     misses: missCount(p),
-    inMissed: inMissed(p),
-    gotBack: wasInMissed && !inMissed(p),
+    inMissed: inMissed(p, rule),
+    gotBack: wasInMissed && !inMissed(p, rule),
     early,
     unlockedBlock: openAfter > openBefore ? openAfter : null,
     saved: saveStore(store),
   };
 }
 
-/** Looking at a missed puzzle again starts its wait over. The date only ever moves back. */
+/** Looking at a missed or slow puzzle again starts its wait over. The date only ever moves back. */
 export function markStudied(store: WoodpeckerStore, refs: PuzzleRef[]): void {
   for (const { setId, index } of refs) {
-    const p = store.sets.find((s) => s.id === setId)?.puzzles[index];
-    if (p && inMissed(p)) p.dueAt = Math.max(p.dueAt ?? 0, dayStart(MISSED_WAIT_DAYS));
+    const set = store.sets.find((s) => s.id === setId);
+    const p = set?.puzzles[index];
+    if (set && p && inMissed(p, setRule(set))) p.dueAt = Math.max(p.dueAt ?? 0, dayStart(MISSED_WAIT_DAYS));
   }
   saveStore(store);
 }
